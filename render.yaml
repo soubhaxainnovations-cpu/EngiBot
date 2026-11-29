@@ -66,15 +66,17 @@ services:
     buildCommand: npm install && npm run build
     staticPublishPath: dist
     envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
       - key: VITE_API_URL
-        value: https://engibot-backend.onrender.com
+        value: https://engibot-n8e6.onrender.com
     routes:
       - type: rewrite
         source: /api/*
-        destination: https://engibot-backend.onrender.com/api/*
+        destination: https://engibot-n8e6.onrender.com/api/*
       - type: rewrite
         source: /uploads/*
-        destination: https://engibot-backend.onrender.com/uploads/*
+        destination: https://engibot-n8e6.onrender.com/uploads/*
       - type: rewrite
         source: /*
         destination: /index.html

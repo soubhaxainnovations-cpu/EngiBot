@@ -18,6 +18,7 @@ import json
 import hmac
 import hashlib
 import struct
+from urllib.parse import quote
 from dotenv import load_dotenv
 
 from mailer import send_otp_email
@@ -58,6 +59,44 @@ def is_production_env() -> bool:
         or os.getenv("ENFORCE_PERSISTENT_DB", "").lower() in ("true", "1", "yes")
     )
 
+def _encode_db_credentials_in_url(url: str) -> str:
+    """
+    Percent-encode special characters (such as '@' or '#') in username/password
+    portions of a PostgreSQL URI when an unescaped '@' appears in the password.
+    """
+    if "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    if not scheme.startswith("postgres"):
+        return url
+
+    before_q, q_sep, query = rest.partition("?")
+    at_idx = before_q.rfind("@")
+    if at_idx == -1:
+        return url
+
+    userinfo = before_q[:at_idx]
+    host_and_path = before_q[at_idx + 1:]
+
+    def _pct_encode(val: str) -> str:
+        # Preserve valid %XX escapes while encoding reserved characters and bare '%'
+        return re.sub(
+            r'%(?![0-9A-Fa-f]{2})|[^A-Za-z0-9\-._~%]',
+            lambda m: quote(m.group(0), safe=""),
+            val,
+        )
+
+    if ":" in userinfo:
+        user_part, pass_part = userinfo.split(":", 1)
+        safe_userinfo = f"{_pct_encode(user_part)}:{_pct_encode(pass_part)}"
+    else:
+        safe_userinfo = _pct_encode(userinfo)
+
+    rebuilt = f"{scheme}://{safe_userinfo}@{host_and_path}"
+    if q_sep:
+        rebuilt = f"{rebuilt}?{query}"
+    return rebuilt
+
 def validate_db_configuration(db_url: str, is_prod: bool) -> str:
     """
     Validates and normalizes database configuration.
@@ -65,6 +104,8 @@ def validate_db_configuration(db_url: str, is_prod: bool) -> str:
     In development (is_prod=False), local SQLite (backend/chatbot.db) is permitted for offline development.
     """
     url = (db_url or "").strip().strip('"').strip("'")
+    if url.startswith("DATABASE_URL="):
+        url = url[len("DATABASE_URL="):].strip().strip('"').strip("'")
 
     if "[YOUR-PASSWORD]" in url or "[PASSWORD]" in url:
         if is_prod:
@@ -98,17 +139,17 @@ def validate_db_configuration(db_url: str, is_prod: bool) -> str:
         elif url.startswith("postgresql://") and not url.startswith("postgresql+"):
             url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-        # Strip Prisma-specific ?pgbouncer=true or &pgbouncer=true which causes libpq 'invalid connection option' error
-        url = re.sub(r'[?&]pgbouncer=[^&]*', '', url)
-        # Clean up trailing '?' or '&' if pgbouncer was the only param
-        if url.endswith("?") or url.endswith("&"):
-            url = url[:-1]
+        # Auto-encode special characters like '@' or '#' in DB password so host parsing never breaks
+        url = _encode_db_credentials_in_url(url)
 
-        # Ensure sslmode=require is set for cloud connections (Supabase / Neon / Render)
-        if "pooler.supabase.com" in url or "supabase.co" in url:
-            if "sslmode=" not in url:
-                separator = "&" if "?" in url else "?"
-                url = f"{url}{separator}sslmode=require"
+        # Strip Prisma-specific pgbouncer param safely and enforce sslmode=require for Supabase/cloud
+        base_url, q_sep, query_str = url.partition("?")
+        params = [p for p in query_str.split("&") if p and not p.lower().startswith("pgbouncer=")] if q_sep else []
+        if ("pooler.supabase.com" in base_url or "supabase.co" in base_url) and not any(
+            p.lower().startswith("sslmode=") for p in params
+        ):
+            params.append("sslmode=require")
+        url = f"{base_url}?{'&'.join(params)}" if params else base_url
 
         return url
     else:
@@ -262,16 +303,24 @@ def init_db():
             DB_STATUS["error"] = None
         except Exception as e:
             err_str = str(e)
+            err_lower = err_str.lower()
             print("\n" + "!" * 68)
             print("[CRITICAL POSTGRESQL CONNECTION FAILURE IN PRODUCTION]")
             print(f"Details: {err_str}")
-            if "password authentication failed" in err_str:
+            if "password authentication failed" in err_lower:
                 print(">> REASON: Wrong database password in Render DATABASE_URL.")
-            elif "server closed the connection" in err_str or "6543" in SQLALCHEMY_DATABASE_URL:
+            elif "tenant or user not found" in err_lower:
+                print(">> REASON: Invalid Supabase pooler username or region in DATABASE_URL (expected postgres.<project-ref>).")
+            elif "network is unreachable" in err_lower:
+                print(">> REASON: Direct Supabase host (IPv6-only) cannot be reached from Render.")
+                print(">> FIX: Use the Supabase Session Pooler host (aws-0-<region>.pooler.supabase.com:5432).")
+            elif "server closed the connection" in err_lower or "6543" in SQLALCHEMY_DATABASE_URL:
                 print(">> REASON: Port 6543 (transaction pooler) dropped the connection.")
                 print(">> FIX: In Render Environment tab, change :6543 to :5432 (Session mode) in DATABASE_URL!")
-            elif "could not translate host name" in err_str:
-                print(">> REASON: Host could not be resolved. Ensure you use the pooler host.")
+            elif "could not translate host name" in err_lower:
+                print(">> REASON: Host could not be resolved. Ensure DATABASE_URL host is valid (and password special characters like '@' are valid).")
+            elif "timeout expired" in err_lower or "connection refused" in err_lower:
+                print(">> REASON: PostgreSQL server did not respond. If using Supabase free tier, ensure the project is not paused in Supabase Dashboard.")
             print("[CRITICAL] Silent SQLite fallback is blocked in production to protect user data from deletion!")
             print("!" * 68 + "\n")
             DB_STATUS["connected"] = False
@@ -2293,8 +2342,8 @@ def get_model_status():
         "database_target": DB_STATUS["target"],
         "database_connected": DB_STATUS["connected"],
         "database_error": DB_STATUS["error"],
-        "database_persistent": DB_STATUS["active"] != "sqlite",
-        "database_warning": "Warning: Running on ephemeral SQLite storage on Render. Accounts and messages will reset on dyno restart. Configure a persistent PostgreSQL database (e.g. Supabase, Neon, or Render PostgreSQL) via DATABASE_URL." if DB_STATUS["active"] == "sqlite" else None,
+        "database_persistent": DB_STATUS["active"] == "postgresql" and DB_STATUS["connected"],
+        "database_warning": "Warning: Running on ephemeral SQLite storage. Configure a persistent PostgreSQL database via DATABASE_URL." if "sqlite" in DB_STATUS["active"] else None,
         "object_storage": {
             "configured": bool(S3_BUCKET and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY),
             "provider": "S3/R2/Supabase" if (S3_BUCKET and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY) else "Local Disk (ephemeral)",
@@ -2310,7 +2359,7 @@ def health_check():
         "service": "EngiBot Backend",
         "database_connected": DB_STATUS["connected"],
         "database_engine": DB_STATUS["active"],
-        "database_persistent": DB_STATUS["active"] != "sqlite",
+        "database_persistent": DB_STATUS["active"] == "postgresql" and DB_STATUS["connected"],
         "object_storage_configured": bool(S3_BUCKET and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY),
         "timestamp": datetime.utcnow().isoformat()
     }

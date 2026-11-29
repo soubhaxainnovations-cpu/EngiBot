@@ -208,12 +208,43 @@ class TestEngiBotSecurity(unittest.TestCase):
         self.assertIn("placeholder credentials", str(ctx.exception))
 
     def test_production_normalizes_postgres_and_ssl(self):
-        # Normalizes postgres:// to postgresql+psycopg2:// and enforces sslmode
+        # Normalizes postgres:// to postgresql+psycopg2:// and enforces sslmode without losing '?'
         url = "postgres://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?pgbouncer=true"
         normalized = engibot_main.validate_db_configuration(url, is_prod=True)
         self.assertTrue(normalized.startswith("postgresql+psycopg2://"))
-        self.assertIn("sslmode=require", normalized)
+        self.assertIn("?sslmode=require", normalized)
         self.assertNotIn("pgbouncer=true", normalized)
+
+        # Preserves '?' when pgbouncer=true precedes sslmode=require
+        url2 = "postgresql://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?pgbouncer=true&sslmode=require"
+        normalized2 = engibot_main.validate_db_configuration(url2, is_prod=True)
+        self.assertEqual(
+            normalized2,
+            "postgresql+psycopg2://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?sslmode=require",
+        )
+
+    def test_production_auto_encodes_special_chars_in_password(self):
+        # Automatically percent-encodes unescaped '@' and '#' in database password without double-encoding %40
+        url = "postgresql://postgres.ref:MyPass@2007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+        normalized = engibot_main.validate_db_configuration(url, is_prod=True)
+        self.assertEqual(
+            normalized,
+            "postgresql+psycopg2://postgres.ref:MyPass%402007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
+        )
+
+        # Idempotent if password is already URL-encoded
+        already_encoded = "postgresql://postgres.ref:MyPass%402007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require"
+        self.assertEqual(
+            engibot_main.validate_db_configuration(already_encoded, is_prod=True),
+            "postgresql+psycopg2://postgres.ref:MyPass%402007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
+        )
+
+        # Handles '#', ':', '/' in password safely
+        complex_url = "postgresql://postgres.ref:P@ss#1:2/3@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+        self.assertEqual(
+            engibot_main.validate_db_configuration(complex_url, is_prod=True),
+            "postgresql+psycopg2://postgres.ref:P%40ss%231%3A2%2F3@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
+        )
 
     def test_development_mode_allows_offline_sqlite(self):
         # Development mode safely falls back to local SQLite
