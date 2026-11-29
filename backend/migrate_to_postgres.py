@@ -51,23 +51,16 @@ def run_migration():
         print("Migration canceled.")
         sys.exit(0)
 
-    if raw_target_url.startswith("postgres://"):
-        raw_target_url = raw_target_url.replace("postgres://", "postgresql+psycopg2://", 1)
-    elif raw_target_url.startswith("postgresql://") and not raw_target_url.startswith("postgresql+"):
-        raw_target_url = raw_target_url.replace("postgresql://", "postgresql+psycopg2://", 1)
-
-    import re
-    raw_target_url = re.sub(r'[?&]pgbouncer=[^&]*', '', raw_target_url)
-    if raw_target_url.endswith("?") or raw_target_url.endswith("&"):
-        raw_target_url = raw_target_url[:-1]
-    if "pooler.supabase.com" in raw_target_url or "supabase.co" in raw_target_url:
-        if "sslmode=" not in raw_target_url:
-            separator = "&" if "?" in raw_target_url else "?"
-            raw_target_url = f"{raw_target_url}{separator}sslmode=require"
-
-    print(f"\n[INFO] Connecting to target PostgreSQL...")
+    # Reuse main.py validation & engine (handles Neon channel_binding, pgbouncer, SSL, password encoding)
     try:
-        target_engine = create_engine(raw_target_url, pool_pre_ping=True)
+        os.environ["DATABASE_URL"] = raw_target_url
+        from main import SQLALCHEMY_DATABASE_URL, engine as target_engine, Base, User, ChatMessage, EmailOTP, Conversation
+    except Exception as e:
+        print(f"[ERROR] Invalid PostgreSQL configuration: {e}")
+        sys.exit(1)
+
+    print(f"\n[INFO] Connecting to target PostgreSQL ({SQLALCHEMY_DATABASE_URL.split('@')[-1]})...")
+    try:
         with target_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         print("[SUCCESS] Connected to PostgreSQL!")
@@ -75,10 +68,7 @@ def run_migration():
         print(f"[ERROR] Failed to connect to PostgreSQL: {e}")
         sys.exit(1)
 
-    # Import models from main.py to create schema
     try:
-        os.environ["DATABASE_URL"] = raw_target_url
-        from main import Base, User, ChatMessage, EmailOTP, Conversation
         Base.metadata.create_all(bind=target_engine)
         print("[SUCCESS] Verified/created tables (users, conversations, messages, email_otps) in PostgreSQL.")
     except Exception as e:

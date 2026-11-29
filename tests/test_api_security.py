@@ -196,6 +196,27 @@ class TestEngiBotSecurity(unittest.TestCase):
             "postgresql+psycopg2://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?sslmode=require",
         )
 
+    def test_neon_postgresql_normalization_and_channel_binding_strip(self):
+        # Strips channel_binding=require (prevents psycopg2 errors) and preserves sslmode=require
+        neon_url = (
+            "postgresql://neondb_owner:npg_Secret123@ep-cool-rain-123456-pooler.ap-southeast-1.aws.neon.tech"
+            "/neondb?sslmode=require&channel_binding=require"
+        )
+        normalized = engibot_main.validate_db_configuration(neon_url)
+        self.assertEqual(
+            normalized,
+            "postgresql+psycopg2://neondb_owner:npg_Secret123@ep-cool-rain-123456-pooler.ap-southeast-1.aws.neon.tech"
+            "/neondb?sslmode=require",
+        )
+
+        # Adds sslmode=require automatically for Neon URIs that omit query parameters
+        bare_neon = "postgres://neondb_owner:npg_Secret123@ep-cool-rain-123456-pooler.us-east-2.aws.neon.tech/neondb"
+        self.assertEqual(
+            engibot_main.validate_db_configuration(bare_neon),
+            "postgresql+psycopg2://neondb_owner:npg_Secret123@ep-cool-rain-123456-pooler.us-east-2.aws.neon.tech"
+            "/neondb?sslmode=require",
+        )
+
     def test_postgresql_auto_encodes_special_chars_in_password(self):
         # Automatically percent-encodes unescaped '@' and '#' in database password without double-encoding %40
         url = "postgresql://postgres.ref:MyPass@2007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"

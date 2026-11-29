@@ -16,7 +16,7 @@ services:
       - key: ENVIRONMENT
         value: production
       - key: DATABASE_URL
-        sync: false # MANDATORY: Persistent PostgreSQL connection string (Neon / Supabase / Render Postgres, port 5432)
+        sync: false # MANDATORY: Neon PostgreSQL connection string (e.g. postgresql://user:pass@ep-xxx-pooler.region.aws.neon.tech/neondb?sslmode=require)
       - key: SESSION_SECRET
         generateValue: true # Secure random secret for session token signatures
       - key: ALLOWED_ORIGINS

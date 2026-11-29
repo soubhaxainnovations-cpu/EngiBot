@@ -132,10 +132,14 @@ def validate_db_configuration(db_url: str) -> str:
     # Auto-encode special characters like '@' or '#' in DB password so host parsing never breaks
     url = _encode_db_credentials_in_url(url)
 
-    # Strip Prisma-specific pgbouncer param safely and enforce sslmode=require for Supabase/cloud
+    # Strip parameters unsupported/problematic with psycopg2 (pgbouncer, channel_binding)
+    # and enforce sslmode=require for Neon / Supabase cloud connections
     base_url, q_sep, query_str = url.partition("?")
-    params = [p for p in query_str.split("&") if p and not p.lower().startswith("pgbouncer=")] if q_sep else []
-    if ("pooler.supabase.com" in base_url or "supabase.co" in base_url) and not any(
+    params = [
+        p for p in query_str.split("&")
+        if p and not p.lower().startswith(("pgbouncer=", "channel_binding="))
+    ] if q_sep else []
+    if any(host in base_url for host in ("neon.tech", "pooler.supabase.com", "supabase.co")) and not any(
         p.lower().startswith("sslmode=") for p in params
     ):
         params.append("sslmode=require")
@@ -145,12 +149,14 @@ def validate_db_configuration(db_url: str) -> str:
 
 SQLALCHEMY_DATABASE_URL = validate_db_configuration(raw_db_url)
 
-# PostgreSQL with connection pooling and keep-alive verification
+# PostgreSQL with connection pooling, keep-alive verification, and serverless wake-up support (Neon)
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
     pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20
+    pool_recycle=300,
+    pool_size=5,
+    max_overflow=10,
+    connect_args={"connect_timeout": 15}
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
