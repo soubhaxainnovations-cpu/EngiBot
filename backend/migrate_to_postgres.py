@@ -77,6 +77,7 @@ def run_migration():
 
     # Import models from main.py to create schema
     try:
+        os.environ["DATABASE_URL"] = raw_target_url
         from main import Base, User, ChatMessage, EmailOTP, Conversation
         Base.metadata.create_all(bind=target_engine)
         print("[SUCCESS] Verified/created tables (users, conversations, messages, email_otps) in PostgreSQL.")

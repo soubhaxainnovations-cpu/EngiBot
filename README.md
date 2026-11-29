@@ -1,6 +1,6 @@
 # EngiBot - Engineering AI Chatbot
 
-EngiBot is an intelligent, branch-specific engineering assistant powered by modern AI models via OpenRouter (with support for Google Gemma, DeepSeek, Llama, and AWS Bedrock) and a FastAPI backend with SQLite.
+EngiBot is an intelligent, branch-specific engineering assistant powered by modern AI models via OpenRouter (with support for Google Gemma, DeepSeek, Llama, and AWS Bedrock) and a FastAPI backend with PostgreSQL.
 
 ## ✨ Features
 - **AI-Powered Engineering Intelligence**: Answers questions across disciplines with multi-turn conversation memory.
@@ -77,9 +77,9 @@ OPENROUTER_MODEL=google/gemma-4-31b-it:free
 
 ---
 
-## 🗄️ Database Configuration (PostgreSQL / SQLite)
+## 🗄️ Database Configuration (PostgreSQL Only)
 
-EngiBot supports both **PostgreSQL** (production) and **SQLite** (local default):
+EngiBot uses **PostgreSQL** exclusively across both local development and production (SQLite support has been removed):
 
 ### 1. Connecting PostgreSQL
 Open `backend/.env` and set `DATABASE_URL`:
@@ -87,13 +87,13 @@ Open `backend/.env` and set `DATABASE_URL`:
 # Local PostgreSQL
 DATABASE_URL=postgresql://postgres:your_password@localhost:5432/engibot
 
-# Or Cloud PostgreSQL (Supabase / Neon / Render / AWS RDS)
+# Or Cloud PostgreSQL (Neon / Supabase / Render / AWS RDS)
 DATABASE_URL=postgresql://user:password@ep-xyz.neon.tech/neondb?sslmode=require
 ```
-*(If `DATABASE_URL` is left blank, EngiBot automatically uses local SQLite `chatbot.db`).*
+*(A valid `DATABASE_URL` pointing to PostgreSQL is required to start the backend.)*
 
-### 2. Migrating Data from SQLite to PostgreSQL
-If you already have existing users and chat history in `chatbot.db`, you can migrate everything into PostgreSQL with one command:
+### 2. Migrating Legacy Data from `chatbot.db` to PostgreSQL
+If you have older data from a previous local SQLite `chatbot.db` file, you can import it into PostgreSQL once with:
 ```cmd
 cd backend
 .venv\Scripts\activate

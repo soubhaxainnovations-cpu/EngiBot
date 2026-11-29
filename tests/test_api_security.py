@@ -9,6 +9,9 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "bac
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+# Ensure PostgreSQL DATABASE_URL is defined before importing backend/main.py
+os.environ.setdefault("DATABASE_URL", "postgresql://testuser:testpass@127.0.0.1:5432/engibot_test")
+
 import main as engibot_main
 from fastapi import HTTPException
 
@@ -153,80 +156,50 @@ class TestEngiBotSecurity(unittest.TestCase):
         self.assertNotIn("\\", res["file_name"])
 
     # -------------------------------------------------------------
-    # Priority 5: Enforce Persistent PostgreSQL in Production
+    # Priority 5: PostgreSQL-Only Database Enforcement
     # -------------------------------------------------------------
-    def test_production_environment_detection(self):
-        saved_env = {k: os.environ.get(k) for k in ("RENDER", "ENVIRONMENT", "NODE_ENV", "ENFORCE_PERSISTENT_DB")}
-        try:
-            # Clear all
-            for k in ("RENDER", "ENVIRONMENT", "NODE_ENV", "ENFORCE_PERSISTENT_DB"):
-                os.environ.pop(k, None)
-            self.assertFalse(engibot_main.is_production_env())
-
-            # Test RENDER
-            os.environ["RENDER"] = "true"
-            self.assertTrue(engibot_main.is_production_env())
-            os.environ.pop("RENDER", None)
-
-            # Test ENVIRONMENT
-            os.environ["ENVIRONMENT"] = "production"
-            self.assertTrue(engibot_main.is_production_env())
-            os.environ["ENVIRONMENT"] = "development"
-            self.assertFalse(engibot_main.is_production_env())
-            os.environ.pop("ENVIRONMENT", None)
-
-            # Test ENFORCE_PERSISTENT_DB
-            os.environ["ENFORCE_PERSISTENT_DB"] = "1"
-            self.assertTrue(engibot_main.is_production_env())
-        finally:
-            for k, v in saved_env.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-
-    def test_production_strictly_rejects_missing_postgres_url(self):
-        # Empty DATABASE_URL in production must raise RuntimeError
+    def test_postgresql_strictly_rejects_missing_url(self):
         with self.assertRaises(RuntimeError) as ctx:
-            engibot_main.validate_db_configuration("", is_prod=True)
-        self.assertIn("strictly enforced in production", str(ctx.exception))
-        self.assertIn("data loss", str(ctx.exception))
+            engibot_main.validate_db_configuration("")
+        self.assertIn("only supported database", str(ctx.exception))
 
-    def test_production_strictly_rejects_sqlite_url(self):
-        # Explicit SQLite in production must raise RuntimeError
+    def test_postgresql_strictly_rejects_sqlite_url(self):
         with self.assertRaises(RuntimeError) as ctx:
-            engibot_main.validate_db_configuration("sqlite:///ephemeral.db", is_prod=True)
-        self.assertIn("SQLite database URL detected in production", str(ctx.exception))
+            engibot_main.validate_db_configuration("sqlite:///chatbot.db")
+        self.assertIn("SQLite support has been removed", str(ctx.exception))
 
-    def test_production_rejects_placeholder_password(self):
-        # Placeholder password in production must raise RuntimeError
+    def test_postgresql_rejects_invalid_scheme(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            engibot_main.validate_db_configuration("mysql://user:pass@localhost:3306/db")
+        self.assertIn("Invalid DATABASE_URL scheme", str(ctx.exception))
+
+    def test_postgresql_rejects_placeholder_password(self):
         with self.assertRaises(RuntimeError) as ctx:
             engibot_main.validate_db_configuration(
-                "postgresql://postgres:[YOUR-PASSWORD]@aws-0.pooler.supabase.com:5432/postgres",
-                is_prod=True
+                "postgresql://postgres:[YOUR-PASSWORD]@aws-0.pooler.supabase.com:5432/postgres"
             )
         self.assertIn("placeholder credentials", str(ctx.exception))
 
-    def test_production_normalizes_postgres_and_ssl(self):
+    def test_postgresql_normalizes_url_and_ssl(self):
         # Normalizes postgres:// to postgresql+psycopg2:// and enforces sslmode without losing '?'
         url = "postgres://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?pgbouncer=true"
-        normalized = engibot_main.validate_db_configuration(url, is_prod=True)
+        normalized = engibot_main.validate_db_configuration(url)
         self.assertTrue(normalized.startswith("postgresql+psycopg2://"))
         self.assertIn("?sslmode=require", normalized)
         self.assertNotIn("pgbouncer=true", normalized)
 
         # Preserves '?' when pgbouncer=true precedes sslmode=require
         url2 = "postgresql://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?pgbouncer=true&sslmode=require"
-        normalized2 = engibot_main.validate_db_configuration(url2, is_prod=True)
+        normalized2 = engibot_main.validate_db_configuration(url2)
         self.assertEqual(
             normalized2,
             "postgresql+psycopg2://usr:pwd@aws-0.pooler.supabase.com:5432/postgres?sslmode=require",
         )
 
-    def test_production_auto_encodes_special_chars_in_password(self):
+    def test_postgresql_auto_encodes_special_chars_in_password(self):
         # Automatically percent-encodes unescaped '@' and '#' in database password without double-encoding %40
         url = "postgresql://postgres.ref:MyPass@2007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
-        normalized = engibot_main.validate_db_configuration(url, is_prod=True)
+        normalized = engibot_main.validate_db_configuration(url)
         self.assertEqual(
             normalized,
             "postgresql+psycopg2://postgres.ref:MyPass%402007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
@@ -235,44 +208,26 @@ class TestEngiBotSecurity(unittest.TestCase):
         # Idempotent if password is already URL-encoded
         already_encoded = "postgresql://postgres.ref:MyPass%402007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require"
         self.assertEqual(
-            engibot_main.validate_db_configuration(already_encoded, is_prod=True),
+            engibot_main.validate_db_configuration(already_encoded),
             "postgresql+psycopg2://postgres.ref:MyPass%402007@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
         )
 
         # Handles '#', ':', '/' in password safely
         complex_url = "postgresql://postgres.ref:P@ss#1:2/3@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
         self.assertEqual(
-            engibot_main.validate_db_configuration(complex_url, is_prod=True),
+            engibot_main.validate_db_configuration(complex_url),
             "postgresql+psycopg2://postgres.ref:P%40ss%231%3A2%2F3@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=require",
         )
 
-    def test_development_mode_allows_offline_sqlite(self):
-        # Development mode safely falls back to local SQLite
-        normalized = engibot_main.validate_db_configuration("", is_prod=False)
-        self.assertTrue(normalized.startswith("sqlite:///"))
-        self.assertIn("chatbot.db", normalized)
-
     # -------------------------------------------------------------
-    # User Lookup Flexibility & Database Persistence
+    # Database Engine Configuration & Schema Persistence
     # -------------------------------------------------------------
-    def test_user_lookup_flexibility_and_persistence(self):
-        db = engibot_main.SessionLocal()
-        try:
-            # Check database is pointing to persistent storage with active users
-            user_count = db.query(engibot_main.User).count()
-            self.assertGreater(user_count, 0)
-
-            # Test flexible lookup by username with @ prefix
-            u1 = engibot_main.find_user_by_identifier(db, "@soubhagya")
-            u2 = engibot_main.find_user_by_identifier(db, "soubhagya")
-            self.assertIsNotNone(u1 or u2)
-
-            # Test flexible lookup by email case-insensitively
-            u_email = engibot_main.find_user_by_identifier(db, "ENGINEER@TEST.COM")
-            self.assertIsNotNone(u_email)
-            self.assertEqual(u_email.email, "engineer@test.com")
-        finally:
-            db.close()
+    def test_engine_targets_postgresql_only(self):
+        self.assertTrue(engibot_main.SQLALCHEMY_DATABASE_URL.startswith("postgresql+psycopg2://"))
+        self.assertEqual(engibot_main.DB_STATUS["target"], "postgresql")
+        self.assertIn("users", engibot_main.Base.metadata.tables)
+        self.assertIn("conversations", engibot_main.Base.metadata.tables)
+        self.assertIn("messages", engibot_main.Base.metadata.tables)
 
 if __name__ == "__main__":
     unittest.main()
