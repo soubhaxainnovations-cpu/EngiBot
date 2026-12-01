@@ -11,7 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { MONO_FONT, getPalette } from '../constants/config';
 import { copyOrShareText } from '../utils/share';
-import { formatLatexToUnicode } from '../utils/formatters';
+import { formatLatexToUnicode, isSafeExternalUrl } from '../utils/formatters';
 
 function renderInlineTokens(lineText, baseColor, palette) {
   const regex = /(\[[^\]]+\]\(https?:\/\/[^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\$[^$\n]+\$|\\\([^)]+\\\))/g;
@@ -74,7 +74,11 @@ function renderInlineTokens(lineText, baseColor, palette) {
         <Text
           key={i}
           style={{ color: palette.accent, textDecorationLine: 'underline' }}
-          onPress={() => Linking.openURL(linkMatch[2]).catch(() => {})}
+          onPress={() => {
+            if (isSafeExternalUrl(linkMatch[2])) {
+              Linking.openURL(linkMatch[2]).catch(() => {});
+            }
+          }}
         >
           {linkMatch[1]}
         </Text>

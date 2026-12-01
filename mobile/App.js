@@ -660,11 +660,21 @@ export default function App() {
         text: 'Log out',
         style: 'destructive',
         onPress: async () => {
+          const authHdrs = getAuthHeaders(user);
+          if (authHdrs.Authorization) {
+            apiRequest(`${apiUrl}/api/auth/logout`, {
+              method: 'POST',
+              headers: { ...authHdrs },
+            }, 6000).catch(() => {});
+          }
           clearMobileStream();
           activeStreamKeyRef.current = null;
           setIsChatLoading(false);
-          await AsyncStorage.removeItem('chat_user');
-          await AsyncStorage.removeItem('engibot_mode');
+          await Promise.all([
+            AsyncStorage.removeItem('chat_user'),
+            AsyncStorage.removeItem('engibot_mode'),
+            AsyncStorage.removeItem('engibot_selected_model'),
+          ]);
           setUser(null);
           setActiveDiscipline(DISCIPLINES[0]);
           setMode('learn');

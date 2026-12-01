@@ -6,6 +6,18 @@ import rehypeKatex from 'rehype-katex'
 import { Copy, Check } from 'lucide-react'
 import 'katex/dist/katex.min.css'
 
+const isSafeHref = (rawHref) => {
+  const val = String(rawHref || '').trim()
+  if (!val) return false
+  if (val.startsWith('#') || (val.startsWith('/') && !val.startsWith('//'))) return true
+  try {
+    const parsed = new URL(val)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:'
+  } catch {
+    return false
+  }
+}
+
 const normalizeMarkdownMath = (text) => {
   if (!text) return ''
   let cleaned = String(text)
@@ -91,6 +103,9 @@ export default function ChatMessageMarkdown({ content }) {
             )
           },
           a({ href, children }) {
+            if (!isSafeHref(href)) {
+              return <span className="md-link">{children}</span>
+            }
             return (
               <a href={href} target="_blank" rel="noopener noreferrer" className="md-link">
                 {children}

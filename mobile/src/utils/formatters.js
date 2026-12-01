@@ -328,7 +328,8 @@ export function parseDeepLinkUrl(rawUrl) {
     conversationId = Number.parseInt(chatPathMatch[1], 10);
   }
 
-  const handoffCode = params.handoff || '';
+  const rawHandoff = params.handoff || '';
+  const handoffCode = /^[A-Za-z0-9_-]{12,128}$/.test(rawHandoff) ? rawHandoff : '';
   if (!handoffCode && conversationId == null && !/^engibot:\/\//i.test(clean)) {
     return null;
   }
@@ -339,6 +340,12 @@ export function parseDeepLinkUrl(rawUrl) {
     handoffCode,
     conversationId,
   };
+}
+
+export function isSafeExternalUrl(rawUrl) {
+  const val = String(rawUrl || '').trim();
+  if (!val) return false;
+  return /^(?:https?:|mailto:|engibot:)\/\//i.test(val) || /^mailto:[^@\s]+@[^@\s]+\.[^@\s]+$/i.test(val);
 }
 
 export function buildWebHandoffUrl(baseUrl, { handoffCode = '', conversationId = null } = {}) {

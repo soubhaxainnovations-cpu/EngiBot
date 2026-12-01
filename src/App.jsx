@@ -143,6 +143,15 @@ const resolveAttachmentUrl = (url) => {
   return `${API_BASE}${url.startsWith('/') ? '' : '/'}${url}`;
 };
 
+// Enforce HTTPS when served on a non-localhost HTTP origin
+if (
+  typeof window !== 'undefined' &&
+  window.location.protocol === 'http:' &&
+  !['localhost', '127.0.0.1'].includes(window.location.hostname)
+) {
+  window.location.replace(`https://${window.location.host}${window.location.pathname}${window.location.search}`);
+}
+
 function App() {
   const [user, setUser] = useState(() => {
     try {
@@ -2464,6 +2473,13 @@ function App() {
   };
 
   const handleLogout = () => {
+    const authHeaders = getAuthHeaders()
+    if (authHeaders.Authorization) {
+      fetch(`${API_BASE}/api/auth/logout`, {
+        method: 'POST',
+        headers: { ...authHeaders },
+      }).catch(() => {})
+    }
     clearStreamTimers()
     activeStreamKeyRef.current = null
     setIsLoading(false)

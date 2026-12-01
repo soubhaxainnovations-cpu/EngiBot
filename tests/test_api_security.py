@@ -330,5 +330,43 @@ class TestEngiBotSecurity(unittest.TestCase):
         v2 = engibot_main._compute_sync_version(3, 10, "2026-12-01T10:00:05", 14, 46, True, 6, 46, "groq", "light")
         self.assertNotEqual(v1, v2)
 
+    def test_encryption_waf_ddos_and_token_revocation(self):
+        # 1. Authenticated encryption round-trip & tamper detection
+        secret_msg = '{"user":"engibot","backup_ok":true}'
+        enc = engibot_main.encrypt_sensitive_data(secret_msg)
+        self.assertTrue(enc.startswith("enc1."))
+        self.assertEqual(engibot_main.decrypt_sensitive_data(enc), secret_msg)
+        tampered = enc[:-4] + ("0000" if not enc.endswith("0000") else "1111")
+        with self.assertRaises(ValueError):
+            engibot_main.decrypt_sensitive_data(tampered)
+
+        # 2. WAF blocks attack probes & traversal without breaking normal /api/chat
+        self.assertTrue(engibot_main.check_waf_request("GET", "/.env")[0])
+        self.assertTrue(engibot_main.check_waf_request("GET", "/api/../../etc/passwd")[0])
+        self.assertTrue(engibot_main.check_waf_request("POST", "/api/chat", "", "sqlmap/1.7")[0])
+        self.assertFalse(engibot_main.check_waf_request("POST", "/api/chat", "", "Mozilla/5.0")[0])
+
+        # 3. Log sanitizer strips DB credentials and keys
+        scrubbed = engibot_main.sanitize_sensitive_log_text(
+            "Error postgresql://neondb_owner:npg_Secret99@host/db gsk_1234567890abcdef"
+        )
+        self.assertNotIn("npg_Secret99", scrubbed)
+        self.assertNotIn("gsk_1234567890abcdef", scrubbed)
+
+        # 4. Token revocation invalidates active bearer tokens
+        tok = engibot_main.generate_session_token(55, "sec_user")
+        self.assertEqual(engibot_main.verify_session_token(tok), 55)
+        self.assertTrue(engibot_main.revoke_session_token(tok, user_id=55, db=None))
+        self.assertIsNone(engibot_main.verify_session_token(tok))
+
+        # 5. DDoS rate limiter triggers 429 above auth burst threshold
+        test_ip = f"198.51.100.{int(time.time()) % 200 + 1}"
+        for _ in range(25):
+            ok, _, _, _ = engibot_main.check_ddos_rate_limit(test_ip, "/api/login")
+            self.assertTrue(ok)
+        ok, _, _, retry_after = engibot_main.check_ddos_rate_limit(test_ip, "/api/login")
+        self.assertFalse(ok)
+        self.assertGreaterEqual(retry_after, 1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ import {
   buildWebHandoffUrl,
   formatLatexToUnicode,
   getAuthHeaders,
+  isSafeExternalUrl,
   parseDeepLinkUrl,
   parseIntArray,
   parseNumberField,
@@ -128,20 +129,30 @@ test('streamChatViaXHR parses split SSE chunks incrementally and signals 404 fal
   }
 });
 
-test('parseDeepLinkUrl and buildWebHandoffUrl support Web <-> Mobile handoff URLs', () => {
+test('parseDeepLinkUrl, buildWebHandoffUrl, and isSafeExternalUrl validate Web <-> Mobile security', () => {
   assert.deepEqual(
-    parseDeepLinkUrl('engibot://open?handoff=abc_123&conv=42'),
-    { action: 'open', handoffCode: 'abc_123', conversationId: 42 }
+    parseDeepLinkUrl('engibot://open?handoff=handoff_tok_123456&conv=42'),
+    { action: 'open', handoffCode: 'handoff_tok_123456', conversationId: 42 }
   );
+  assert.deepEqual(
+    parseDeepLinkUrl('engibot://open?handoff=bad<script>'),
+    { action: 'open', handoffCode: '', conversationId: null }
+  );
+  assert.equal(parseDeepLinkUrl('https://engibot.pages.dev/?handoff=bad<script>'), null);
   assert.deepEqual(
     parseDeepLinkUrl('https://engibot.pages.dev/chat/99'),
     { action: 'chat', handoffCode: '', conversationId: 99 }
   );
   assert.equal(parseDeepLinkUrl('exp://192.168.1.35:8081'), null);
 
+  assert.equal(isSafeExternalUrl('https://engibot.pages.dev'), true);
+  assert.equal(isSafeExternalUrl('engibot://open?handoff=123456789012'), true);
+  assert.equal(isSafeExternalUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeExternalUrl('data:text/html,<script>'), false);
+
   assert.equal(
-    buildWebHandoffUrl('https://engibot.pages.dev/', { handoffCode: 'tok123', conversationId: 42 }),
-    'https://engibot.pages.dev/?handoff=tok123&conv=42'
+    buildWebHandoffUrl('https://engibot.pages.dev/', { handoffCode: 'tok123456789012', conversationId: 42 }),
+    'https://engibot.pages.dev/?handoff=tok123456789012&conv=42'
   );
   assert.equal(
     buildWebHandoffUrl('https://engibot.pages.dev'),

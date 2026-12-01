@@ -1,15 +1,18 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, Float, String, Text, DateTime, ForeignKey, Date, inspect, text, func
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
+from collections import deque
 from datetime import datetime, date, timedelta
 from typing import Optional, List, Dict, Any
 from pathlib import Path
+import logging
 import os
+import threading
 import time
 import requests
 import boto3
@@ -20,8 +23,11 @@ import json
 import hmac
 import hashlib
 import struct
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from dotenv import load_dotenv
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+security_logger = logging.getLogger("engibot.security")
 
 from mailer import send_otp_email
 from prompts import build_system_prompt, detect_branch_mismatch, format_branch_mismatch_response, DISCIPLINE_METADATA, clean_chatbot_response
@@ -315,6 +321,36 @@ class HandoffToken(Base):
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
 
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+    id = Column(Integer, primary_key=True, index=True)
+    token_hash = Column(String(128), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, nullable=True, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, default=datetime.utcnow)
+
+class SecurityEvent(Base):
+    __tablename__ = "security_events"
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(60), index=True, nullable=False)
+    severity = Column(String(20), default="WARNING")
+    client_ip = Column(String(64), default="unknown")
+    path = Column(String(255), default="")
+    details = Column(Text, default="")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+class BackupSnapshot(Base):
+    __tablename__ = "backup_snapshots"
+    id = Column(Integer, primary_key=True, index=True)
+    label = Column(String(120), nullable=False)
+    checksum_sha256 = Column(String(128), nullable=False)
+    size_bytes = Column(Integer, default=0)
+    record_counts_json = Column(Text, default="{}")
+    encrypted_payload = Column(Text, nullable=False)
+    s3_url = Column(String(500), nullable=True)
+    created_by = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
 def init_db():
     global engine, SessionLocal, SQLALCHEMY_DATABASE_URL, DB_STATUS
 
@@ -435,6 +471,17 @@ def init_db():
         except Exception as cfg_err:
             print(f"[DB INIT WARNING] Could not load persisted admin config: {cfg_err}")
 
+        # Hydrate active server-side session token revocation set
+        try:
+            with SessionLocal() as db:
+                now = datetime.utcnow()
+                db.query(RevokedToken).filter(RevokedToken.expires_at < now).delete(synchronize_session=False)
+                db.commit()
+                active_revocations = db.query(RevokedToken.token_hash).all()
+                REVOKED_TOKEN_HASHES.update(row[0] for row in active_revocations if row and row[0])
+        except Exception as rev_err:
+            print(f"[DB INIT WARNING] Could not hydrate revoked tokens: {rev_err}")
+
         # Migrate any legacy orphaned messages into initial conversations
         with SessionLocal() as db:
             orphaned = db.query(ChatMessage).filter(ChatMessage.conversation_id == None).all()
@@ -477,6 +524,151 @@ def get_db():
 # Security, Hashing & Session Token Helpers
 # ==========================================
 SESSION_SECRET = os.getenv("SESSION_SECRET", os.getenv("JWT_SECRET", "engibot-auth-session-key-2026-production-salt"))
+DATA_ENCRYPTION_KEY = os.getenv("DATA_ENCRYPTION_KEY", SESSION_SECRET) or SESSION_SECRET
+REVOKED_TOKEN_HASHES: set = set()
+_SECURITY_LOCK = threading.Lock()
+SECURITY_EVENTS_BUFFER: deque = deque(maxlen=250)
+SECURITY_METRICS: Dict[str, int] = {
+    "total_requests": 0,
+    "waf_blocked": 0,
+    "rate_limited": 0,
+    "auth_failures": 0,
+    "server_errors": 0,
+}
+
+
+def is_production_env() -> bool:
+    return os.getenv("ENVIRONMENT", "").strip().lower() in ("production", "prod")
+
+
+def sanitize_sensitive_log_text(raw: Any) -> str:
+    """Scrub DB credentials, API secrets, and PII from log/error strings before storage or return."""
+    text_val = str(raw or "")
+    text_val = re.sub(r"(://[^:/@\s]+:)([^@\s]+)(@)", r"\1***\3", text_val)
+    text_val = re.sub(r"\b(?:gsk_|sk-or-v1-|sk-|npg_)[A-Za-z0-9_-]{8,}\b", "[REDACTED_SECRET]", text_val)
+    text_val = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._=-]{12,}", r"\1[REDACTED_TOKEN]", text_val)
+    text_val = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "[REDACTED_EMAIL]", text_val)
+    return text_val[:1200]
+
+
+def _derive_encryption_keys() -> tuple:
+    secret_bytes = DATA_ENCRYPTION_KEY.encode("utf-8")
+    enc_key = hmac.new(secret_bytes, b"engibot-enc-key-v1", hashlib.sha256).digest()
+    mac_key = hmac.new(secret_bytes, b"engibot-mac-key-v1", hashlib.sha256).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray(len(data))
+    offset = 0
+    counter = 0
+    while offset < len(data):
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        chunk_len = min(len(block), len(data) - offset)
+        for i in range(chunk_len):
+            out[offset + i] = data[offset + i] ^ block[i]
+        offset += chunk_len
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_sensitive_data(plaintext: str) -> str:
+    """Authenticated symmetric encryption (enc1: random 128-bit nonce + SHA256-CTR + HMAC-SHA256)."""
+    if plaintext is None:
+        return ""
+    raw_bytes = str(plaintext).encode("utf-8")
+    nonce = secrets.token_bytes(16)
+    enc_key, mac_key = _derive_encryption_keys()
+    ciphertext = _xor_keystream(enc_key, nonce, raw_bytes)
+    tag = hmac.new(mac_key, b"enc1|" + nonce + ciphertext, hashlib.sha256).hexdigest()
+    nonce_b64 = base64.urlsafe_b64encode(nonce).decode("ascii").rstrip("=")
+    ct_b64 = base64.urlsafe_b64encode(ciphertext).decode("ascii").rstrip("=")
+    return f"enc1.{nonce_b64}.{ct_b64}.{tag}"
+
+
+def decrypt_sensitive_data(cipher_text: str) -> str:
+    """Verify HMAC tag before decrypting enc1 payloads; passes legacy unencrypted strings cleanly."""
+    if not cipher_text or not isinstance(cipher_text, str):
+        return ""
+    if not cipher_text.startswith("enc1."):
+        return cipher_text
+    parts = cipher_text.split(".")
+    if len(parts) != 4:
+        raise ValueError("Malformed encrypted payload.")
+    _, nonce_b64, ct_b64, tag = parts
+    nonce = base64.urlsafe_b64decode(nonce_b64 + "=" * (-len(nonce_b64) % 4))
+    ciphertext = base64.urlsafe_b64decode(ct_b64 + "=" * (-len(ct_b64) % 4))
+    enc_key, mac_key = _derive_encryption_keys()
+    expected_tag = hmac.new(mac_key, b"enc1|" + nonce + ciphertext, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(tag, expected_tag):
+        raise ValueError("Encrypted payload integrity verification failed.")
+    plain_bytes = _xor_keystream(enc_key, nonce, ciphertext)
+    return plain_bytes.decode("utf-8")
+
+
+def record_security_event(
+    event_type: str,
+    *,
+    severity: str = "WARNING",
+    client_ip: str = "unknown",
+    path: str = "",
+    details: str = "",
+    persist_db: bool = False,
+):
+    safe_details = sanitize_sensitive_log_text(details)
+    entry = {
+        "event_type": str(event_type)[:60],
+        "severity": str(severity)[:20],
+        "client_ip": str(client_ip)[:64],
+        "path": str(path)[:255],
+        "details": safe_details,
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+    with _SECURITY_LOCK:
+        SECURITY_EVENTS_BUFFER.appendleft(entry)
+    security_logger.warning("[%s] %s ip=%s path=%s details=%s", severity, event_type, client_ip, path, safe_details)
+    if persist_db:
+        try:
+            with SessionLocal() as sec_db:
+                sec_db.add(SecurityEvent(
+                    event_type=entry["event_type"],
+                    severity=entry["severity"],
+                    client_ip=entry["client_ip"],
+                    path=entry["path"],
+                    details=entry["details"],
+                ))
+                sec_db.commit()
+        except Exception:
+            pass
+
+
+def _hash_session_token(clean_token: str) -> str:
+    return hashlib.sha256(clean_token.encode("utf-8")).hexdigest()
+
+
+def revoke_session_token(token: Optional[str], user_id: Optional[int] = None, db: Optional[Session] = None) -> bool:
+    """Revoke an active bearer token both in-memory and in PostgreSQL."""
+    if not token:
+        return False
+    clean_token = token.replace("Bearer ", "").strip()
+    if not clean_token:
+        return False
+    tok_hash = _hash_session_token(clean_token)
+    with _SECURITY_LOCK:
+        REVOKED_TOKEN_HASHES.add(tok_hash)
+    if db is not None:
+        try:
+            exists = db.query(RevokedToken).filter(RevokedToken.token_hash == tok_hash).first()
+            if not exists:
+                db.add(RevokedToken(
+                    token_hash=tok_hash,
+                    user_id=user_id,
+                    expires_at=datetime.utcnow() + timedelta(days=31),
+                ))
+                db.commit()
+        except Exception:
+            pass
+    return True
 
 def hash_password(password: str) -> str:
     """Hash password securely using PBKDF2-HMAC-SHA256 with 260,000 iterations and 16-byte random salt."""
@@ -512,11 +704,13 @@ def generate_session_token(user_id: int, username: str) -> str:
     return base64.urlsafe_b64encode(raw.encode()).decode()
 
 def verify_session_token(token: str) -> Optional[int]:
-    """Verify session token signature and 30-day expiration, returning authenticated user_id."""
+    """Verify session token signature, revocation list, and 30-day expiration, returning authenticated user_id."""
     if not token:
         return None
     try:
         clean_token = token.replace("Bearer ", "").strip()
+        if _hash_session_token(clean_token) in REVOKED_TOKEN_HASHES:
+            return None
         raw = base64.urlsafe_b64decode(clean_token.encode()).decode()
         parts = raw.split(":")
         if len(parts) != 4:
@@ -687,6 +881,134 @@ def upload_to_object_storage(file_bytes: bytes, file_name: str, content_type: st
         print(f"[OBJECT STORAGE ERROR] Could not upload {file_name} to S3: {e}")
         return None
 
+# ==========================================
+# Edge Security: WAF, DDoS Rate Limiter, Brute-Force Protection & Security Headers
+# ==========================================
+LOGIN_ATTEMPT_HISTORY: Dict[str, List[float]] = {}
+_RATE_LIMITER_LOCK = threading.Lock()
+_RATE_LIMIT_BUCKETS: Dict[str, deque] = {}
+
+_WAF_PROBE_PREFIXES = (
+    "/.env", "/.git", "/.aws", "/.svn", "/.htaccess", "/.htpasswd",
+    "/wp-admin", "/wp-login", "/wp-content", "/phpmyadmin", "/pma",
+    "/actuator", "/cgi-bin", "/server-status", "/etc/passwd", "/win.ini",
+)
+_WAF_SCANNER_UAS = ("sqlmap", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster", "wfuzz", "hydra")
+
+
+def _extract_client_ip(headers_map: Any, direct_host: Optional[str] = None) -> str:
+    try:
+        cf_ip = headers_map.get("cf-connecting-ip") if headers_map else None
+        if cf_ip and str(cf_ip).strip():
+            return str(cf_ip).strip()[:64]
+        xff = headers_map.get("x-forwarded-for") if headers_map else None
+        if xff and str(xff).strip():
+            first_ip = str(xff).split(",")[0].strip()
+            if first_ip:
+                return first_ip[:64]
+    except Exception:
+        pass
+    return (direct_host or "unknown")[:64]
+
+
+def check_waf_request(method: str, path: str, query: str = "", user_agent: str = "") -> tuple:
+    """Inspect URL path, query string, and scanner User-Agent (never blocks legitimate chat prompts)."""
+    raw_combined = f"{path or ''}?{query or ''}"
+    decoded = unquote(raw_combined).lower()
+    ua_lower = (user_agent or "").lower()
+
+    if "\x00" in raw_combined or "\x00" in decoded:
+        return True, "Null byte injection detected"
+    if "../" in decoded or "..\\" in decoded or "/.." in decoded:
+        return True, "Path traversal sequence detected"
+    path_lower = unquote(path or "").lower()
+    if any(path_lower.startswith(prefix) or prefix in path_lower for prefix in _WAF_PROBE_PREFIXES):
+        return True, "Prohibited probe path targeted"
+    if any(sig in ua_lower for sig in _WAF_SCANNER_UAS):
+        return True, "Automated attack scanner blocked"
+    return False, ""
+
+
+def _classify_rate_tier(path: str) -> Optional[tuple]:
+    p = (path or "").lower()
+    if p in ("/", "/api/health", "/api/model/status", "/privacy", "/.well-known/assetlinks.json", "/.well-known/apple-app-site-association"):
+        return None
+    if p.startswith(("/api/login", "/api/register", "/api/otp/", "/api/auth/", "/api/admin/login/")):
+        return ("auth", 25, 60)
+    if p in ("/api/chat", "/api/chat/stream", "/api/image/generate", "/api/upload"):
+        return ("compute", 35, 60)
+    if p.startswith("/api/"):
+        return ("api", 180, 60)
+    return None
+
+
+def check_ddos_rate_limit(client_ip: str, path: str) -> tuple:
+    """Sliding-window IP rate limiter protecting API tiers from automated floods."""
+    tier_info = _classify_rate_tier(path)
+    if not tier_info:
+        return True, 0, 0, 0
+    tier_name, limit, window = tier_info
+    now = time.time()
+    key = f"{tier_name}:{client_ip}"
+    with _RATE_LIMITER_LOCK:
+        if len(_RATE_LIMIT_BUCKETS) > 5000:
+            stale = [k for k, dq in _RATE_LIMIT_BUCKETS.items() if not dq or (now - dq[-1]) > window]
+            for k in stale:
+                _RATE_LIMIT_BUCKETS.pop(k, None)
+        dq = _RATE_LIMIT_BUCKETS.get(key)
+        if dq is None:
+            dq = deque()
+            _RATE_LIMIT_BUCKETS[key] = dq
+        while dq and (now - dq[0]) >= window:
+            dq.popleft()
+        if len(dq) >= limit:
+            retry_after = max(1, int(window - (now - dq[0])))
+            return False, limit, 0, retry_after
+        dq.append(now)
+        remaining = max(0, limit - len(dq))
+        return True, limit, remaining, 0
+
+
+def check_login_rate_limit(identifier: str, client_ip: str = "unknown", max_failures: int = 10, window_seconds: int = 600):
+    key = f"{identifier.lower().strip()}:{client_ip}"
+    now = time.time()
+    attempts = [t for t in LOGIN_ATTEMPT_HISTORY.get(key, []) if now - t < window_seconds]
+    if len(attempts) >= max_failures:
+        cooldown = max(1, int(window_seconds - (now - attempts[0])))
+        record_security_event("AUTH_LOCKOUT", severity="WARNING", client_ip=client_ip, path="/api/login", details=f"Login temporarily locked ({cooldown}s remaining)")
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed sign-in attempts. Please wait {cooldown} seconds before trying again."
+        )
+
+
+def record_login_failure(identifier: str, client_ip: str = "unknown", window_seconds: int = 600):
+    key = f"{identifier.lower().strip()}:{client_ip}"
+    now = time.time()
+    attempts = [t for t in LOGIN_ATTEMPT_HISTORY.get(key, []) if now - t < window_seconds]
+    attempts.append(now)
+    LOGIN_ATTEMPT_HISTORY[key] = attempts
+    with _SECURITY_LOCK:
+        SECURITY_METRICS["auth_failures"] += 1
+
+
+def reset_login_rate_limit(identifier: str, client_ip: str = "unknown"):
+    LOGIN_ATTEMPT_HISTORY.pop(f"{identifier.lower().strip()}:{client_ip}", None)
+
+
+def apply_security_headers(headers: Any, path: str, is_https: bool = False):
+    headers["X-Content-Type-Options"] = "nosniff"
+    headers["X-Frame-Options"] = "DENY"
+    headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    headers["Permissions-Policy"] = "camera=(), microphone=(self), geolocation=(), payment=()"
+    headers["X-XSS-Protection"] = "1; mode=block"
+    if is_https:
+        headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
+    p = (path or "").lower()
+    if p.startswith(("/api/auth", "/api/admin", "/api/user")) or p in ("/api/login", "/api/register", "/api/otp/verify"):
+        headers["Cache-Control"] = "no-store, max-age=0"
+
+
 # API Setup
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -694,6 +1016,79 @@ async def lifespan(_app: FastAPI):
     yield
 
 app = FastAPI(title="EngiBot API", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def edge_security_middleware(request: Request, call_next):
+    request_id = secrets.token_hex(8)
+    started = time.time()
+    path = request.url.path or "/"
+    query = request.url.query or ""
+    client_ip = _extract_client_ip(request.headers, request.client.host if request.client else None)
+    user_agent = request.headers.get("user-agent", "")
+    is_https = (request.headers.get("x-forwarded-proto", "") or request.url.scheme or "").lower() == "https"
+
+    with _SECURITY_LOCK:
+        SECURITY_METRICS["total_requests"] += 1
+
+    if request.method != "OPTIONS":
+        # 1. Request Payload Size Guard
+        content_len_raw = request.headers.get("content-length")
+        if content_len_raw and content_len_raw.isdigit():
+            max_bytes = 38 * 1024 * 1024 if path == "/api/upload" else 2 * 1024 * 1024
+            if int(content_len_raw) > max_bytes:
+                resp = JSONResponse(status_code=413, content={"detail": "Request payload exceeds maximum allowed size."})
+                apply_security_headers(resp.headers, path, is_https)
+                resp.headers["X-Request-ID"] = request_id
+                return resp
+
+        # 2. Application WAF Inspection
+        waf_blocked, waf_reason = check_waf_request(request.method, path, query, user_agent)
+        if waf_blocked:
+            with _SECURITY_LOCK:
+                SECURITY_METRICS["waf_blocked"] += 1
+            record_security_event("WAF_BLOCK", severity="WARNING", client_ip=client_ip, path=path, details=waf_reason)
+            resp = JSONResponse(status_code=403, content={"detail": "Blocked by security policy."})
+            apply_security_headers(resp.headers, path, is_https)
+            resp.headers["X-Request-ID"] = request_id
+            return resp
+
+        # 3. DDoS / Sliding-Window Rate Limiter
+        allowed, limit, remaining, retry_after = check_ddos_rate_limit(client_ip, path)
+        if not allowed:
+            with _SECURITY_LOCK:
+                SECURITY_METRICS["rate_limited"] += 1
+            record_security_event("RATE_LIMIT", severity="WARNING", client_ip=client_ip, path=path, details=f"Rate limit exceeded (retry in {retry_after}s)")
+            resp = JSONResponse(status_code=429, content={"detail": f"Rate limit exceeded. Please retry in {retry_after} seconds."})
+            apply_security_headers(resp.headers, path, is_https)
+            resp.headers["Retry-After"] = str(retry_after)
+            resp.headers["X-RateLimit-Limit"] = str(limit)
+            resp.headers["X-RateLimit-Remaining"] = "0"
+            resp.headers["X-Request-ID"] = request_id
+            return resp
+    else:
+        limit, remaining = 0, 0
+
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        with _SECURITY_LOCK:
+            SECURITY_METRICS["server_errors"] += 1
+        record_security_event("UNHANDLED_ERROR", severity="CRITICAL", client_ip=client_ip, path=path, details=str(exc))
+        detail_msg = "Internal server error." if is_production_env() else sanitize_sensitive_log_text(exc)
+        response = JSONResponse(status_code=500, content={"detail": detail_msg})
+
+    elapsed_ms = int((time.time() - started) * 1000)
+    if elapsed_ms >= 5000 and path != "/api/chat/stream":
+        record_security_event("SLOW_REQUEST", severity="INFO", client_ip=client_ip, path=path, details=f"Elapsed {elapsed_ms}ms")
+
+    apply_security_headers(response.headers, path, is_https)
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Response-Time-Ms"] = str(elapsed_ms)
+    if limit > 0:
+        response.headers["X-RateLimit-Limit"] = str(limit)
+        response.headers["X-RateLimit-Remaining"] = str(remaining)
+    return response
 
 # Restricted Production CORS Configuration
 raw_allowed_origins = os.getenv("ALLOWED_ORIGINS", "").strip()
@@ -941,7 +1336,9 @@ ALLOWED_EXTENSIONS = {
 }
 
 @app.post("/api/upload")
-def upload_file(req: UploadRequest):
+def upload_file(req: UploadRequest, authorization: Optional[str] = Header(None)):
+    if authorization and verify_session_token(authorization) is None:
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired session token.")
     try:
         raw_b64 = req.data_base64
         if "," in raw_b64:
@@ -1012,6 +1409,8 @@ def upload_file(req: UploadRequest):
 def register(auth: UserRegister, db: Session = Depends(get_db)):
     if db.query(User).filter(User.username == auth.username).first():
         raise HTTPException(status_code=400, detail="Username already registered")
+    if not auth.password or len(auth.password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
         
     email_clean = auth.email.strip().lower() if auth.email else None
     if email_clean:
@@ -1061,8 +1460,8 @@ def register_send_otp(req: RegisterSendOTPRequest, db: Session = Depends(get_db)
     if db.query(User).filter(User.email == email_clean).first():
         raise HTTPException(status_code=400, detail="This email is already registered. Please sign in instead.")
 
-    if not req.password or len(req.password.strip()) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters long.")
+    if not req.password or len(req.password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
 
     try:
         dob_date = datetime.strptime(req.dob, "%Y-%m-%d").date()
@@ -1178,14 +1577,19 @@ def register_verify_otp(req: RegisterVerifyOTPRequest, db: Session = Depends(get
     return _build_auth_session_payload(new_user)
 
 @app.post("/api/login")
-def login(auth: UserLogin, db: Session = Depends(get_db)):
+def login(auth: UserLogin, req: Request, db: Session = Depends(get_db)):
     clean_identifier = auth.username.strip()
+    client_ip = _extract_client_ip(req.headers, req.client.host if req.client else None)
+    check_login_rate_limit(clean_identifier, client_ip)
     user = find_user_by_identifier(db, clean_identifier)
     if not user or not verify_password(auth.password.strip(), user.password):
+        record_login_failure(clean_identifier, client_ip)
         raise HTTPException(status_code=401, detail="Invalid username/email or password")
 
     if getattr(user, "is_active", 1) == 0:
         raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator. Please contact support.")
+
+    reset_login_rate_limit(clean_identifier, client_ip)
 
     # Upgrade legacy plaintext password to secure PBKDF2 hash upon successful login
     if not str(user.password).startswith("pbkdf2:sha256:"):
@@ -1193,6 +1597,18 @@ def login(auth: UserLogin, db: Session = Depends(get_db)):
         db.commit()
 
     return _build_auth_session_payload(user)
+
+
+@app.post("/api/auth/logout")
+def logout_session(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    """Revoke active session bearer token server-side on logout."""
+    if not authorization:
+        return {"status": "success", "revoked": False}
+    auth_uid = verify_session_token(authorization)
+    revoked = revoke_session_token(authorization, user_id=auth_uid, db=db)
+    if revoked:
+        record_security_event("TOKEN_REVOKED", severity="INFO", details=f"User {auth_uid or 'unknown'} revoked session token")
+    return {"status": "success", "revoked": revoked}
 
 @app.post("/api/auth/forgot-password/send-otp")
 def forgot_password_send_otp(req: ForgotPasswordSendRequest, db: Session = Depends(get_db)):
@@ -2258,7 +2674,8 @@ def get_public_platform_config():
     }
 
 @app.post("/api/messages/{message_id}/feedback")
-def submit_message_feedback(message_id: int, req: MessageFeedbackRequest, db: Session = Depends(get_db)):
+def submit_message_feedback(message_id: int, req: MessageFeedbackRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    verify_ownership(req.user_id, authorization)
     msg = db.query(ChatMessage).filter(ChatMessage.id == message_id).first()
     if not msg:
         raise HTTPException(status_code=404, detail="Message not found.")
@@ -2573,8 +2990,9 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
 
 
 @app.post("/api/chat")
-def chat(request: ChatRequest, db: Session = Depends(get_db)):
+def chat(request: ChatRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
     try:
+        verify_ownership(request.user_id, authorization)
         ctx = _prepare_chat_turn(request, db)
         if ctx["blocked"]:
             return ctx["payload"]
@@ -2664,8 +3082,9 @@ def _sse_event(payload: Dict[str, Any]) -> str:
 
 
 @app.post("/api/chat/stream")
-def chat_stream(request: ChatRequest, db: Session = Depends(get_db)):
+def chat_stream(request: ChatRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
     try:
+        verify_ownership(request.user_id, authorization)
         ctx = _prepare_chat_turn(request, db)
     except HTTPException:
         raise
@@ -2806,8 +3225,12 @@ def chat_stream(request: ChatRequest, db: Session = Depends(get_db)):
     )
 
 @app.post("/api/image/generate")
-def api_generate_image(req: ImageGenerateRequest, db: Session = Depends(get_db)):
+def api_generate_image(req: ImageGenerateRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
     """Dedicated API endpoint to research and generate high-resolution AI engineering diagrams."""
+    if req.user_id is not None:
+        verify_ownership(req.user_id, authorization)
+    elif authorization and verify_session_token(authorization) is None:
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired session token.")
     result = generate_image_file(
         prompt=req.prompt,
         style=req.style or "schematic",
@@ -3483,7 +3906,8 @@ def get_calculation_logs(user_id: int, authorization: Optional[str] = Header(Non
 # ========================================================
 
 @app.post("/api/escalate-doubt")
-def escalate_doubt(req: EscalationRequest, db: Session = Depends(get_db)):
+def escalate_doubt(req: EscalationRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    verify_ownership(req.user_id, authorization)
     doubt = EscalatedDoubt(
         user_id=req.user_id,
         conversation_id=req.conversation_id,
@@ -4782,5 +5206,245 @@ def admin_export_conversations(
         })
     record_admin_audit(admin_email, "EXPORT_CONVERSATIONS", f"Exported {len(export_data)} conversation transcripts", target="All Conversations", db=db)
     return {"conversations": export_data}
+
+
+class BackupCreateRequest(BaseModel):
+    label: Optional[str] = None
+    upload_to_cloud: Optional[bool] = True
+
+
+class BackupVerifyRequest(BaseModel):
+    checksum_sha256: str
+    encrypted_payload: str
+
+
+@app.post("/api/admin/backup/create")
+def admin_create_encrypted_backup(
+    req: Optional[BackupCreateRequest] = None,
+    admin_email: str = Depends(verify_admin_token),
+    db: Session = Depends(get_db),
+):
+    """Create an encrypted, SHA-256 verified full recovery snapshot (password hashes and API secrets excluded)."""
+    req_obj = req or BackupCreateRequest()
+    users_rows = db.query(User).order_by(User.id.asc()).all()
+    convs_rows = db.query(Conversation).order_by(Conversation.id.asc()).all()
+    msgs_rows = db.query(ChatMessage).order_by(ChatMessage.id.asc()).all()
+    calc_rows = db.query(CalculationLog).order_by(CalculationLog.id.asc()).all()
+    doubt_rows = db.query(EscalatedDoubt).order_by(EscalatedDoubt.id.asc()).all()
+
+    bundle = {
+        "schema_version": "engibot.backup.v1",
+        "created_at": datetime.utcnow().isoformat(),
+        "created_by": admin_email,
+        "users": [
+            {
+                "id": u.id,
+                "name": u.name,
+                "username": u.username,
+                "email": u.email,
+                "role": u.role,
+                "discipline": u.discipline,
+                "preferred_mode": u.preferred_mode,
+                "preferred_model": getattr(u, "preferred_model", "auto") or "auto",
+                "preferred_theme": getattr(u, "preferred_theme", "light") or "light",
+                "is_active": getattr(u, "is_active", 1),
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in users_rows
+        ],
+        "conversations": [
+            {
+                "id": c.id,
+                "user_id": c.user_id,
+                "title": c.title,
+                "discipline": c.discipline,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            }
+            for c in convs_rows
+        ],
+        "messages": [
+            {
+                "id": m.id,
+                "user_id": m.user_id,
+                "conversation_id": m.conversation_id,
+                "role": m.role,
+                "content": m.content,
+                "discipline": m.discipline,
+                "mode": m.mode,
+                "model": m.model,
+                "feedback": m.feedback,
+                "timestamp": m.timestamp.isoformat() if m.timestamp else None,
+            }
+            for m in msgs_rows
+        ],
+        "calculation_logs": [
+            {
+                "id": c.id,
+                "user_id": c.user_id,
+                "calculator_type": c.calculator_type,
+                "title": c.title,
+                "standard_cited": c.standard_cited,
+                "timestamp": c.timestamp.isoformat() if c.timestamp else None,
+            }
+            for c in calc_rows
+        ],
+        "escalated_doubts": [
+            {
+                "id": d.id,
+                "user_id": d.user_id,
+                "discipline": d.discipline,
+                "status": d.status,
+                "question_summary": d.question_summary,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            }
+            for d in doubt_rows
+        ],
+    }
+
+    counts = {
+        "users": len(users_rows),
+        "conversations": len(convs_rows),
+        "messages": len(msgs_rows),
+        "calculation_logs": len(calc_rows),
+        "escalated_doubts": len(doubt_rows),
+    }
+
+    plain_json = json.dumps(bundle, ensure_ascii=False, separators=(",", ":"))
+    checksum_sha256 = hashlib.sha256(plain_json.encode("utf-8")).hexdigest()
+    encrypted_payload = encrypt_sensitive_data(plain_json)
+
+    ts_label = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    label = (req_obj.label or f"engibot-backup-{ts_label}").strip()[:120]
+    s3_url = None
+    if req_obj.upload_to_cloud:
+        s3_url = upload_to_object_storage(
+            encrypted_payload.encode("utf-8"),
+            f"backups/{label}_{checksum_sha256[:12]}.enc",
+            "application/octet-stream",
+        )
+
+    snap = BackupSnapshot(
+        label=label,
+        checksum_sha256=checksum_sha256,
+        size_bytes=len(encrypted_payload.encode("utf-8")),
+        record_counts_json=json.dumps(counts),
+        encrypted_payload=encrypted_payload,
+        s3_url=s3_url,
+        created_by=admin_email,
+    )
+    db.add(snap)
+    db.commit()
+    db.refresh(snap)
+
+    record_admin_audit(
+        admin_email,
+        "CREATE_ENCRYPTED_BACKUP",
+        f"Created encrypted backup #{snap.id} (sha256={checksum_sha256[:16]}...)",
+        target=label,
+        db=db,
+    )
+    return {
+        "status": "success",
+        "backup_id": snap.id,
+        "label": snap.label,
+        "checksum_sha256": snap.checksum_sha256,
+        "size_bytes": snap.size_bytes,
+        "record_counts": counts,
+        "storage": "s3+postgres" if s3_url else "postgres",
+        "created_at": snap.created_at.isoformat() if snap.created_at else None,
+    }
+
+
+@app.get("/api/admin/backup/list")
+def admin_list_backups(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    rows = db.query(BackupSnapshot).order_by(BackupSnapshot.created_at.desc(), BackupSnapshot.id.desc()).limit(50).all()
+    return {
+        "backups": [
+            {
+                "id": r.id,
+                "label": r.label,
+                "checksum_sha256": r.checksum_sha256,
+                "size_bytes": r.size_bytes,
+                "record_counts": json.loads(r.record_counts_json or "{}"),
+                "storage": "s3+postgres" if r.s3_url else "postgres",
+                "created_by": r.created_by,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.get("/api/admin/backup/{backup_id}/download")
+def admin_download_backup(
+    backup_id: int,
+    encrypted: bool = False,
+    admin_email: str = Depends(verify_admin_token),
+    db: Session = Depends(get_db),
+):
+    snap = db.query(BackupSnapshot).filter(BackupSnapshot.id == backup_id).first()
+    if not snap:
+        raise HTTPException(status_code=404, detail="Backup snapshot not found.")
+
+    plain_json = decrypt_sensitive_data(snap.encrypted_payload)
+    computed = hashlib.sha256(plain_json.encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(computed, snap.checksum_sha256):
+        raise HTTPException(status_code=500, detail="Backup integrity check failed: checksum mismatch.")
+
+    record_admin_audit(admin_email, "DOWNLOAD_BACKUP", f"Verified & downloaded backup #{snap.id}", target=snap.label, db=db)
+    payload_out = {"backup_id": snap.id, "label": snap.label, "checksum_sha256": snap.checksum_sha256, "integrity_verified": True}
+    if encrypted:
+        payload_out["encrypted_payload"] = snap.encrypted_payload
+    else:
+        payload_out["data"] = json.loads(plain_json)
+    return JSONResponse(content=payload_out, headers={"X-Backup-SHA256": snap.checksum_sha256, "Cache-Control": "no-store"})
+
+
+@app.post("/api/admin/backup/verify")
+def admin_verify_backup_integrity(req: BackupVerifyRequest, admin_email: str = Depends(verify_admin_token)):
+    try:
+        plain_json = decrypt_sensitive_data(req.encrypted_payload)
+        computed = hashlib.sha256(plain_json.encode("utf-8")).hexdigest()
+        valid = hmac.compare_digest(computed, (req.checksum_sha256 or "").strip())
+        parsed = json.loads(plain_json) if valid else {}
+        return {
+            "integrity_verified": bool(valid),
+            "computed_sha256": computed,
+            "schema_version": parsed.get("schema_version"),
+            "counts": {
+                "users": len(parsed.get("users", [])) if valid else 0,
+                "conversations": len(parsed.get("conversations", [])) if valid else 0,
+                "messages": len(parsed.get("messages", [])) if valid else 0,
+            },
+        }
+    except Exception:
+        return {"integrity_verified": False, "computed_sha256": ""}
+
+
+@app.get("/api/admin/security/summary")
+def admin_security_summary(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    latest_backup = db.query(BackupSnapshot).order_by(BackupSnapshot.created_at.desc(), BackupSnapshot.id.desc()).first()
+    with _SECURITY_LOCK:
+        metrics_copy = dict(SECURITY_METRICS)
+        events_copy = list(SECURITY_EVENTS_BUFFER)[:40]
+        revoked_count = len(REVOKED_TOKEN_HASHES)
+
+    return {
+        "controls": {
+            "https_ssl": {"db_ssl_enforced": "sslmode=require" in SQLALCHEMY_DATABASE_URL, "hsts_enabled": True},
+            "authentication": {"password_hash": "pbkdf2_hmac_sha256_260000", "otp_rate_limit": True, "login_lockout": True, "token_revocation": True, "admin_totp_mfa": True},
+            "authorization": {"idor_ownership_checks": True, "admin_rbac": True, "work_mode_exam_guard": True},
+            "database": {"engine": "postgresql", "parameterized_orm": True, "credential_redaction": True},
+            "api_security": {"cors_whitelist": len(ALLOWED_ORIGINS), "upload_magic_bytes": True, "payload_size_guard": True, "security_headers": True},
+            "waf_firewall": {"path_traversal_filter": True, "probe_path_block": True, "scanner_ua_block": True},
+            "ddos_protection": {"sliding_window_rate_limiter": True, "tiers": ["auth", "compute", "api"]},
+            "data_encryption": {"at_rest_authenticated_cipher": "enc1_sha256_ctr_hmac", "pii_redaction": True},
+            "backup_recovery": {"encrypted_snapshots": True, "sha256_integrity": True, "latest_backup_at": latest_backup.created_at.isoformat() if latest_backup else None},
+        },
+        "metrics": metrics_copy,
+        "revoked_token_count": revoked_count,
+        "recent_events": events_copy,
+    }
 
 
