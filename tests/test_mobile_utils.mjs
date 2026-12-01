@@ -6,6 +6,7 @@ import {
   getAuthHeaders,
   parseIntArray,
   parseNumberField,
+  streamChatViaXHR,
 } from '../mobile/src/utils/formatters.js';
 
 test('parseNumberField parses decimals and validates positivity rules', () => {
@@ -35,4 +36,92 @@ test('getAuthHeaders builds Bearer token only when present', () => {
   assert.deepEqual(getAuthHeaders({ id: 1, token: 'abc.123' }), { Authorization: 'Bearer abc.123' });
   assert.deepEqual(getAuthHeaders({ id: 1 }), {});
   assert.deepEqual(getAuthHeaders(null), {});
+});
+
+test('streamChatViaXHR parses split SSE chunks incrementally and signals 404 fallback', async () => {
+  const OriginalXHR = globalThis.XMLHttpRequest;
+  const instances = [];
+
+  class MockXHR {
+    constructor() {
+      this.headers = {};
+      this.status = 200;
+      this.responseText = '';
+      this.aborted = false;
+      instances.push(this);
+    }
+    open(method, url) {
+      this.method = method;
+      this.url = url;
+    }
+    setRequestHeader(k, v) {
+      this.headers[k] = v;
+    }
+    send(body) {
+      this.sentBody = body;
+    }
+    abort() {
+      this.aborted = true;
+      if (this.onabort) this.onabort();
+    }
+  }
+
+  globalThis.XMLHttpRequest = MockXHR;
+  try {
+    const metas = [];
+    const deltas = [];
+    const dones = [];
+
+    const req = streamChatViaXHR('https://example.test/api/chat/stream', {
+      headers: { Authorization: 'Bearer tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+      onMeta: (ev) => metas.push(ev),
+      onDelta: (chunk) => deltas.push(chunk),
+      onDone: (ev) => dones.push(ev),
+    });
+
+    const xhr = instances[0];
+    assert.equal(xhr.method, 'POST');
+    assert.equal(xhr.headers.Authorization, 'Bearer tok');
+
+    // Deliver meta + partial delta split across two progress notifications
+    xhr.responseText =
+      'data: {"type":"meta","conversation_id":42}\n\n' +
+      'data: {"type":"delta","content":"Hello ';
+    xhr.onprogress();
+    assert.deepEqual(metas, [{ type: 'meta', conversation_id: 42 }]);
+    assert.deepEqual(deltas, []);
+
+    xhr.responseText += 'world"}\n\ndata: {"type":"delta","content":"!"}\n\n';
+    xhr.onprogress();
+    assert.deepEqual(deltas, ['Hello world', '!']);
+
+    xhr.responseText += 'data: {"type":"done","response":"Hello world!","model_used":"Groq"}\n\n';
+    xhr.onload();
+
+    const result = await req.promise;
+    assert.deepEqual(result, { aborted: false });
+    assert.deepEqual(dones, [{ type: 'done', response: 'Hello world!', model_used: 'Groq' }]);
+
+    // Verify 404 triggers onFallbackNeeded and isStreamUnsupported error
+    let fallbackTriggered = false;
+    const req404 = streamChatViaXHR('https://example.test/api/chat/stream', {
+      onFallbackNeeded: () => { fallbackTriggered = true; },
+    });
+    const xhr404 = instances[1];
+    xhr404.status = 404;
+    xhr404.onload();
+    await assert.rejects(
+      () => req404.promise,
+      (err) => err.isStreamUnsupported === true
+    );
+    assert.equal(fallbackTriggered, true);
+
+    // Verify abort resolves cleanly
+    const reqAbort = streamChatViaXHR('https://example.test/api/chat/stream', {});
+    reqAbort.abort();
+    assert.deepEqual(await reqAbort.promise, { aborted: true });
+  } finally {
+    globalThis.XMLHttpRequest = OriginalXHR;
+  }
 });

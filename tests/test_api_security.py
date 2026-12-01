@@ -278,5 +278,20 @@ class TestEngiBotSecurity(unittest.TestCase):
         student_db = FakeDB(SimpleNamespace(id=8, preferred_mode="learn"))
         self.assertIsNone(engibot_main.verify_exam_mode_access(f"Bearer {student_token}", student_db))
 
+    def test_streaming_think_stripper_handles_split_tags(self):
+        stripper = engibot_main._StreamingThinkStripper()
+        chunks = [
+            "Here ",
+            "<th",
+            "ink>internal reasoning",
+            " trace</thi",
+            "nk>is **Ohm's",
+            " Law**: $V = IR$.",
+        ]
+        visible = "".join(stripper.feed(c) for c in chunks) + stripper.flush()
+        self.assertEqual(visible, "Here is **Ohm's Law**: $V = IR$.")
+        self.assertNotIn("<think>", visible)
+        self.assertNotIn("internal reasoning", visible)
+
 if __name__ == "__main__":
     unittest.main()

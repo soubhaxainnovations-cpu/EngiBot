@@ -7,7 +7,7 @@ import {
   Paperclip, Mic, MicOff, Volume2, VolumeX, FileText, Image, Video, Download,
   BookOpen, Briefcase, Calculator, GraduationCap, FileCheck, Award,
   Shield, BarChart3, Users, Search, Power, Clock, TrendingUp, Lock,
-  SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle
+  SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle, Square
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
@@ -985,9 +985,48 @@ function App() {
   };
   
   const messagesEndRef = useRef(null)
-  
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  const streamAbortRef = useRef(null)
+  const streamTimerRef = useRef(null)
+  const activeStreamKeyRef = useRef(null)
+  const lastScrollTickRef = useRef(0)
+
+  const scrollToBottom = (behavior = 'smooth') => {
+    messagesEndRef.current?.scrollIntoView({ behavior })
+  }
+
+  const clearStreamTimers = () => {
+    if (streamTimerRef.current) {
+      clearInterval(streamTimerRef.current)
+      streamTimerRef.current = null
+    }
+    if (streamAbortRef.current) {
+      try { streamAbortRef.current.abort() } catch {}
+      streamAbortRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    return () => clearStreamTimers()
+  }, [])
+
+  const handleStopGeneration = () => {
+    const activeKey = activeStreamKeyRef.current
+    clearStreamTimers()
+    activeStreamKeyRef.current = null
+    if (activeKey) {
+      setMessages(prev =>
+        prev.map(m =>
+          m.clientKey === activeKey
+            ? {
+                ...m,
+                content: m.content || 'Generation stopped.',
+                isStreaming: false,
+              }
+            : m
+        )
+      )
+    }
+    setIsLoading(false)
   }
 
   // Poll model status on mount
@@ -1043,6 +1082,8 @@ function App() {
   // Select and load a conversation session
   const handleSelectConversation = async (conv) => {
     if (!conv) return;
+    clearStreamTimers();
+    activeStreamKeyRef.current = null;
     setCurrentConversationId(conv.id);
     const matched = DISCIPLINES.find(d => d.id === conv.discipline) || DISCIPLINES[0];
     setActiveDiscipline(matched);
@@ -1363,6 +1404,9 @@ function App() {
 
   // Start a fresh chat
   const handleNewChat = (discipline = activeDiscipline) => {
+    clearStreamTimers();
+    activeStreamKeyRef.current = null;
+    setIsLoading(false);
     setCurrentConversationId(null);
     setMessages([]);
     setActiveDiscipline(discipline);
@@ -2187,6 +2231,9 @@ function App() {
   };
 
   const handleLogout = () => {
+    clearStreamTimers()
+    activeStreamKeyRef.current = null
+    setIsLoading(false)
     setUser(null)
     localStorage.removeItem('chat_user')
     try { localStorage.removeItem('engibot_mode'); } catch {}
@@ -2261,82 +2308,252 @@ function App() {
       file_name: fileName,
       file_size: fileSize
     }
-    
-    setMessages(prev => [...prev, userMessage])
+    const streamKey = `stream-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    const aiPlaceholder = {
+      id: null,
+      clientKey: streamKey,
+      role: 'ai',
+      content: '',
+      isStreaming: true,
+      feedback: 0,
+    }
+
+    clearStreamTimers()
+    activeStreamKeyRef.current = streamKey
+    const abortController = new AbortController()
+    streamAbortRef.current = abortController
+
+    setMessages(prev => [...prev, userMessage, aiPlaceholder])
     setInput('')
     setSelectedFile(null)
     setIsLoading(true)
+    setTimeout(() => scrollToBottom('smooth'), 40)
 
-    try {
-      const res = await fetch(`${API_BASE}/api/chat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          user_id: user.id,
-          conversation_id: currentConversationId,
-          message: sentMessage,
-          discipline: activeDiscipline.id,
-          system_instruction: '',
-          mode: activeMode,
-          language: language,
-          attachment_url: fileUrl,
-          attachment_type: fileType,
-          file_name: fileName,
-          file_size: fileSize,
-          file_text: fileText,
-          model_provider: selectedModel
-        })
-      });
-      
-      if (!res.ok) {
-        let errMsg = `Server returned status ${res.status}`;
-        try {
-          const err = await res.json();
-          errMsg = err.detail || err.message || errMsg;
-        } catch {
-          errMsg = `Backend server unreachable (${res.status}). Please make sure the backend is running.`;
-        }
-        throw new Error(errMsg);
-      }
-      
-      const data = await res.json();
-      const botMessage = { 
-        id: data.message_id,
-        role: 'ai', 
-        content: data.response, 
-        model_used: data.model_used,
-        feedback: 0,
-        attachment_url: data.attachment_url,
-        attachment_type: data.attachment_type,
-        file_name: data.file_name,
-        file_size: data.file_size
-      }
+    const chatPayload = {
+      user_id: user.id,
+      conversation_id: currentConversationId,
+      message: sentMessage,
+      discipline: activeDiscipline.id,
+      system_instruction: '',
+      mode: activeMode,
+      language: language,
+      attachment_url: fileUrl,
+      attachment_type: fileType,
+      file_name: fileName,
+      file_size: fileSize,
+      file_text: fileText,
+      model_provider: selectedModel
+    }
+
+    let targetText = ''
+    let displayedLen = 0
+    let streamFinished = false
+    let donePayload = null
+    let metaAttachment = null
+    let resolveDrain
+    const drainPromise = new Promise((resolve) => {
+      resolveDrain = resolve
+    })
+
+    const finalizeStreamMessage = (finalData, finalContent) => {
+      let finalizedIdx = -1
       setMessages(prev => {
-        const updated = [...prev, botMessage]
-        if (autoSpeak && data.response) {
-          setTimeout(() => {
-            speakMessage(data.response, updated.length - 1)
-          }, 200)
+        const updated = prev.map((m, idx) => {
+          if (m.clientKey === streamKey) {
+            finalizedIdx = idx
+            return {
+              ...m,
+              id: finalData?.message_id ?? m.id,
+              content: finalContent,
+              model_used: finalData?.model_used || m.model_used,
+              feedback: 0,
+              isStreaming: false,
+              attachment_url: finalData?.attachment_url ?? metaAttachment?.attachment_url ?? m.attachment_url,
+              attachment_type: finalData?.attachment_type ?? metaAttachment?.attachment_type ?? m.attachment_type,
+              file_name: finalData?.file_name ?? metaAttachment?.file_name ?? m.file_name,
+              file_size: finalData?.file_size ?? metaAttachment?.file_size ?? m.file_size,
+            }
+          }
+          return m
+        })
+        if (autoSpeak && finalContent && finalizedIdx >= 0) {
+          setTimeout(() => speakMessage(finalContent, finalizedIdx), 200)
         }
         return updated
       })
       setIsServerOffline(false)
-
-      if (!currentConversationId && data.conversation_id) {
-        setCurrentConversationId(data.conversation_id);
+      if (!currentConversationId && finalData?.conversation_id) {
+        setCurrentConversationId(finalData.conversation_id)
       }
-      fetchConversations(false);
+      fetchConversations(false)
+      setTimeout(() => scrollToBottom('smooth'), 60)
+    }
+
+    // Smooth adaptive typewriter interval (renders streamed tokens/chunks like ChatGPT)
+    streamTimerRef.current = setInterval(() => {
+      if (abortController.signal.aborted) {
+        clearInterval(streamTimerRef.current)
+        streamTimerRef.current = null
+        resolveDrain()
+        return
+      }
+      if (displayedLen < targetText.length) {
+        const remaining = targetText.length - displayedLen
+        const step = remaining > 260 ? Math.ceil(remaining / 7) : remaining > 80 ? 6 : remaining > 24 ? 3 : 2
+        displayedLen = Math.min(targetText.length, displayedLen + step)
+        const visible = targetText.slice(0, displayedLen)
+        setMessages(prev =>
+          prev.map(m => (m.clientKey === streamKey ? { ...m, content: visible } : m))
+        )
+        const nowTick = Date.now()
+        if (nowTick - lastScrollTickRef.current > 180) {
+          lastScrollTickRef.current = nowTick
+          scrollToBottom('auto')
+        }
+      } else if (streamFinished) {
+        clearInterval(streamTimerRef.current)
+        streamTimerRef.current = null
+        finalizeStreamMessage(donePayload, donePayload?.response ?? targetText)
+        resolveDrain()
+      }
+    }, 16)
+
+    try {
+      const streamRes = await fetch(`${API_BASE}/api/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(chatPayload),
+        signal: abortController.signal,
+      })
+
+      const contentType = streamRes.headers.get('content-type') || ''
+
+      if (streamRes.status === 404 || streamRes.status === 405 || (streamRes.ok && !contentType.includes('text/event-stream'))) {
+        // Backwards-compatible fallback to /api/chat with smooth live typing reveal
+        const fallbackRes = streamRes.ok
+          ? streamRes
+          : await fetch(`${API_BASE}/api/chat`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(chatPayload),
+              signal: abortController.signal,
+            })
+        if (!fallbackRes.ok) {
+          let errMsg = `Server returned status ${fallbackRes.status}`
+          try {
+            const err = await fallbackRes.json()
+            errMsg = err.detail || err.message || errMsg
+          } catch {
+            errMsg = `Backend server unreachable (${fallbackRes.status}). Please make sure the backend is running.`
+          }
+          throw new Error(errMsg)
+        }
+        const data = await fallbackRes.json()
+        donePayload = data
+        targetText = data.response || ''
+        streamFinished = true
+      } else if (!streamRes.ok) {
+        let errMsg = `Server returned status ${streamRes.status}`
+        try {
+          const err = await streamRes.json()
+          errMsg = err.detail || err.message || errMsg
+        } catch {
+          errMsg = `Backend server unreachable (${streamRes.status}). Please make sure the backend is running.`
+        }
+        throw new Error(errMsg)
+      } else if (streamRes.body && typeof streamRes.body.getReader === 'function') {
+        const reader = streamRes.body.getReader()
+        const decoder = new TextDecoder('utf-8')
+        let sseBuffer = ''
+
+        const processSseChunk = (chunkText) => {
+          sseBuffer += chunkText
+          const blocks = sseBuffer.split(/\r?\n\r?\n/)
+          sseBuffer = blocks.pop() || ''
+
+          for (const block of blocks) {
+            const lines = block.split(/\r?\n/)
+            for (const line of lines) {
+              const trimmed = line.trim()
+              if (!trimmed.startsWith('data:')) continue
+              const jsonStr = trimmed.slice(5).trim()
+              if (!jsonStr || jsonStr === '[DONE]') continue
+              let ev
+              try {
+                ev = JSON.parse(jsonStr)
+              } catch {
+                continue
+              }
+              if (ev.type === 'meta') {
+                if (ev.conversation_id && !currentConversationId) {
+                  setCurrentConversationId(ev.conversation_id)
+                }
+                if (ev.attachment_url) {
+                  metaAttachment = ev
+                  setMessages(prev =>
+                    prev.map(m =>
+                      m.clientKey === streamKey
+                        ? {
+                            ...m,
+                            attachment_url: ev.attachment_url,
+                            attachment_type: ev.attachment_type,
+                            file_name: ev.file_name,
+                            file_size: ev.file_size,
+                          }
+                        : m
+                    )
+                  )
+                }
+              } else if (ev.type === 'delta' && ev.content) {
+                targetText += ev.content
+              } else if (ev.type === 'done') {
+                donePayload = ev
+                targetText = ev.response ?? targetText
+                streamFinished = true
+              } else if (ev.type === 'error') {
+                throw new Error(ev.detail || 'Error generating response.')
+              }
+            }
+          }
+        }
+
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          processSseChunk(decoder.decode(value, { stream: true }))
+        }
+        processSseChunk(decoder.decode() + '\n\n')
+        if (!streamFinished) {
+          streamFinished = true
+        }
+      }
+
+      await drainPromise
     } catch (error) {
+      if (streamTimerRef.current) {
+        clearInterval(streamTimerRef.current)
+        streamTimerRef.current = null
+      }
+      resolveDrain()
+      if (error.name === 'AbortError') {
+        return
+      }
       console.error('Error generating content:', error)
       const isConnectionErr = error.message === 'Failed to fetch' || error.message?.includes('NetworkError') || error.name === 'TypeError';
       if (isConnectionErr) setIsServerOffline(true);
       const msg = isConnectionErr
         ? 'Cannot connect to backend server. Please verify your connection or try again in a moment.'
         : (error.message || 'Something went wrong.');
-      setMessages(prev => [...prev, { role: 'ai', content: `Error: ${msg}` }])
+      setMessages(prev =>
+        prev.map(m =>
+          m.clientKey === streamKey
+            ? { ...m, content: `Error: ${msg}`, isStreaming: false }
+            : m
+        )
+      )
     } finally {
+      activeStreamKeyRef.current = null
+      streamAbortRef.current = null
       setIsLoading(false)
     }
   }
@@ -5422,7 +5639,7 @@ function App() {
             </div>
           ) : (
             messages.map((msg, index) => (
-              <div key={index} className={`message ${msg.role}`}>
+              <div key={msg.clientKey || msg.id || index} className={`message ${msg.role}`}>
                 <div className="avatar">
                   {msg.role === 'user' ? <User size={20} /> : <Bot size={20} />}
                 </div>
@@ -5488,10 +5705,26 @@ function App() {
                   )}
 
                   {/* Message text */}
+                  {msg.role === 'ai' && msg.isStreaming && !msg.content && (
+                    <div className="streaming-status-row">
+                      <div className="typing-indicator">
+                        <span></span><span></span><span></span>
+                      </div>
+                      <span>Thinking with {currentModelConfig.shortName}...</span>
+                    </div>
+                  )}
+
                   {msg.content && (
                     <div className="message-text">
                       {msg.role === 'ai' ? (
-                        <ChatMessageMarkdown content={msg.content} />
+                        <>
+                          <ChatMessageMarkdown content={msg.content} />
+                          {msg.isStreaming && (
+                            <div className="streaming-cursor-bar" aria-label="Generating response">
+                              <span className="streaming-cursor" />
+                            </div>
+                          )}
+                        </>
                       ) : (
                         <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
                       )}
@@ -5499,7 +5732,7 @@ function App() {
                   )}
 
                   {/* Voice Read Aloud action and Faculty Escalation for AI responses */}
-                  {msg.role === 'ai' && (
+                  {msg.role === 'ai' && !msg.isStreaming && (
                     <div className="message-actions">
                       <button
                         type="button"
@@ -5555,7 +5788,7 @@ function App() {
             ))
           )}
           
-          {isLoading && (
+          {isLoading && !messages.some(m => m.isStreaming) && (
             <div className="message ai">
               <div className="avatar">
                 <Bot size={20} />
@@ -5731,25 +5964,37 @@ function App() {
                   <span>{isListening ? 'Listening...' : 'Voice'}</span>
                 </button>
 
-                <button 
-                  type="button"
-                  className="toolbar-send-btn" 
-                  onClick={handleSendMessage}
-                  disabled={(!input.trim() && !selectedFile) || isLoading || isUploading}
-                  title="Send message"
-                >
-                  {isUploading ? (
-                    <>
-                      <RefreshCw size={15} className="animate-spin" />
-                      <span>Uploading...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Send size={15} />
-                      <span>Send</span>
-                    </>
-                  )}
-                </button>
+                {isLoading && !isUploading ? (
+                  <button
+                    type="button"
+                    className="toolbar-stop-btn"
+                    onClick={handleStopGeneration}
+                    title="Stop generating response"
+                  >
+                    <Square size={14} fill="currentColor" />
+                    <span>Stop</span>
+                  </button>
+                ) : (
+                  <button 
+                    type="button"
+                    className="toolbar-send-btn" 
+                    onClick={handleSendMessage}
+                    disabled={(!input.trim() && !selectedFile) || isUploading}
+                    title="Send message"
+                  >
+                    {isUploading ? (
+                      <>
+                        <RefreshCw size={15} className="animate-spin" />
+                        <span>Uploading...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send size={15} />
+                        <span>Send</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
           </div>

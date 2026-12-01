@@ -13,8 +13,8 @@ const normalizeMarkdownMath = (text) => {
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<think>[\s\S]*$/gi, '')
 
-  // Normalize \[...\] and \(...\) delimiters outside fenced/inline code
-  const parts = cleaned.split(/(```[\s\S]*?```|`[^`\n]+`)/g)
+  // Normalize \[...\] and \(...\) delimiters outside fenced/inline code (including unclosed code blocks mid-stream)
+  const parts = cleaned.split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/g)
   for (let i = 0; i < parts.length; i += 2) {
     parts[i] = parts[i]
       .replace(/\\\[([\s\S]*?)\\\]/g, (_, inner) => `$$\n${inner.trim()}\n$$`)

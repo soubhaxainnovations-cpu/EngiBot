@@ -53,6 +53,141 @@ export async function apiRequest(url, options = {}, timeoutMs = 45000) {
   }
 }
 
+/**
+ * Incrementally consumes SSE chunks via XMLHttpRequest (works on iOS, Android Hermes, and Web)
+ * so responses stream and type live on screen like ChatGPT.
+ */
+export function streamChatViaXHR(url, { headers = {}, body = '', onMeta, onDelta, onDone, onFallbackNeeded } = {}) {
+  const xhr = new XMLHttpRequest();
+  let processedIndex = 0;
+  let lineBuffer = '';
+  let aborted = false;
+  let settled = false;
+  let resolveAborted = null;
+
+  const parseChunkSlice = (rawSlice) => {
+    lineBuffer += rawSlice;
+    const parts = lineBuffer.split(/\r?\n\r?\n/);
+    lineBuffer = parts.pop() || '';
+
+    for (const block of parts) {
+      const lines = block.split(/\r?\n/);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const jsonStr = trimmed.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') continue;
+        try {
+          const ev = JSON.parse(jsonStr);
+          if (ev.type === 'meta' && onMeta) onMeta(ev);
+          else if (ev.type === 'delta' && ev.content && onDelta) onDelta(ev.content);
+          else if (ev.type === 'done' && onDone) {
+            settled = true;
+            onDone(ev);
+          } else if (ev.type === 'error') {
+            throw new Error(ev.detail || 'Streaming error');
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof SyntaxError) continue;
+          throw parseErr;
+        }
+      }
+    }
+  };
+
+  const promise = new Promise((resolve, reject) => {
+    resolveAborted = resolve;
+    xhr.open('POST', url, true);
+    Object.entries(headers).forEach(([k, v]) => {
+      if (v != null) xhr.setRequestHeader(k, String(v));
+    });
+    xhr.timeout = 90000;
+
+    xhr.onprogress = () => {
+      if (aborted) return;
+      if (xhr.status >= 400) return;
+      const text = xhr.responseText || '';
+      if (text.length > processedIndex) {
+        const deltaSlice = text.slice(processedIndex);
+        processedIndex = text.length;
+        try {
+          parseChunkSlice(deltaSlice);
+        } catch (err) {
+          reject(err);
+        }
+      }
+    };
+
+    xhr.onload = () => {
+      if (aborted) return resolve({ aborted: true });
+      if (xhr.status === 404 || xhr.status === 405) {
+        if (onFallbackNeeded) onFallbackNeeded();
+        const fbErr = new Error('STREAM_UNSUPPORTED');
+        fbErr.isStreamUnsupported = true;
+        return reject(fbErr);
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        let detail = `Server error (${xhr.status})`;
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          detail = parsed.detail || parsed.message || detail;
+        } catch {}
+        const err = new Error(detail);
+        err.status = xhr.status;
+        return reject(err);
+      }
+
+      const text = xhr.responseText || '';
+      if (text.length > processedIndex) {
+        try {
+          parseChunkSlice(`${text.slice(processedIndex)}\n\n`);
+        } catch (err) {
+          return reject(err);
+        }
+      }
+      if (!settled && lineBuffer.trim()) {
+        try {
+          parseChunkSlice('\n\n');
+        } catch (err) {
+          return reject(err);
+        }
+      }
+      resolve({ aborted: false });
+    };
+
+    xhr.onerror = () => {
+      if (aborted) return resolve({ aborted: true });
+      const err = new Error('Network request failed');
+      err.isNetworkError = true;
+      reject(err);
+    };
+
+    xhr.ontimeout = () => {
+      if (aborted) return resolve({ aborted: true });
+      const err = new Error('Request timed out');
+      err.isNetworkError = true;
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      resolve({ aborted: true });
+    };
+
+    xhr.send(body);
+  });
+
+  return {
+    promise,
+    abort: () => {
+      aborted = true;
+      if (resolveAborted) resolveAborted({ aborted: true });
+      try {
+        xhr.abort();
+      } catch {}
+    },
+  };
+}
+
 export function parseNumberField(raw, label, { allowZero = false, allowNegative = false } = {}) {
   const num = Number(String(raw ?? '').trim());
   if (!Number.isFinite(num) || String(raw ?? '').trim() === '') {

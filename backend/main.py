@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends, Header
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -1476,22 +1476,149 @@ def record_ai_usage(
         db.rollback()
         print(f"[USAGE TELEMETRY WARNING] Failed to save AIUsageLog: {log_err}")
 
-def generate_ai_response(
-    system_instruction: str, 
-    history_messages: list, 
+class _StreamingThinkStripper:
+    """Filters <think>...</think> reasoning traces out of a live token stream without delaying visible text."""
+
+    OPEN_TAG = "<think>"
+    CLOSE_TAG = "</think>"
+
+    def __init__(self):
+        self.in_think = False
+        self.buf = ""
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self.buf += chunk
+        out = []
+
+        while self.buf:
+            lower = self.buf.lower()
+            if self.in_think:
+                close_idx = lower.find(self.CLOSE_TAG)
+                if close_idx != -1:
+                    self.buf = self.buf[close_idx + len(self.CLOSE_TAG):]
+                    self.in_think = False
+                    continue
+                keep_len = len(self.CLOSE_TAG) - 1
+                if len(self.buf) > keep_len:
+                    self.buf = self.buf[-keep_len:]
+                break
+            else:
+                open_idx = lower.find(self.OPEN_TAG)
+                if open_idx != -1:
+                    if open_idx > 0:
+                        out.append(self.buf[:open_idx])
+                    self.buf = self.buf[open_idx + len(self.OPEN_TAG):]
+                    self.in_think = True
+                    continue
+
+                # Preserve any trailing partial prefix of "<think>" across chunk boundaries
+                hold = 0
+                max_check = min(len(self.buf), len(self.OPEN_TAG) - 1)
+                for k in range(max_check, 0, -1):
+                    if lower.endswith(self.OPEN_TAG[:k]):
+                        hold = k
+                        break
+                emit_end = len(self.buf) - hold
+                if emit_end > 0:
+                    out.append(self.buf[:emit_end])
+                    self.buf = self.buf[emit_end:]
+                break
+
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self.in_think or not self.buf:
+            self.buf = ""
+            return ""
+        rem = self.buf
+        self.buf = ""
+        return rem
+
+
+def _collect_api_keys(primary_env: str, prefix_env: str, user_key: Optional[str] = None) -> List[str]:
+    keys: List[str] = []
+    if user_key and user_key.strip():
+        keys.append(user_key.strip())
+    raw = os.getenv(primary_env, "").strip()
+    if raw:
+        for k in raw.split(","):
+            k = k.strip()
+            if k and k not in keys:
+                keys.append(k)
+    for i in range(1, 10):
+        k = os.getenv(f"{prefix_env}_{i}", "").strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def _build_normalized_chat_messages(system_instruction: str, history_messages: list, new_user_message: str, include_system: bool = True) -> list:
+    msgs = []
+    if include_system and system_instruction:
+        msgs.append({"role": "system", "content": system_instruction})
+
+    turns = []
+    for msg in history_messages or []:
+        raw_content = (getattr(msg, "content", "") or "").strip()
+        if not raw_content:
+            continue
+        role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
+        if turns and turns[-1]["role"] == role:
+            turns[-1]["content"] = f"{turns[-1]['content']}\n\n{raw_content}"
+        else:
+            turns.append({"role": role, "content": raw_content})
+
+    new_msg = (new_user_message or "").strip()
+    if turns and turns[-1]["role"] == "user":
+        if turns[-1]["content"] != new_msg:
+            turns[-1]["content"] = f"{turns[-1]['content']}\n\n{new_msg}"
+    elif new_msg:
+        turns.append({"role": "user", "content": new_msg})
+
+    msgs.extend(turns)
+    return msgs
+
+
+def _format_provider_label(provider: str, model_name: str) -> str:
+    if provider == "groq":
+        if "120b" in model_name:
+            return "Groq 120B Flagship"
+        if "qwen" in model_name:
+            return "Qwen 27B Reasoning"
+        return f"Groq ({model_name})"
+    if "nano-omni-30b" in model_name:
+        return "Nemotron 30B Omni Reasoning"
+    if "ultra-550b" in model_name:
+        return "Nemotron 550B Ultra"
+    if "north-mini-code" in model_name:
+        return "Cohere Mini Code"
+    if "nemotron-3.5" in model_name:
+        return "Nemotron 3.5 Cloud"
+    return f"OpenRouter ({model_name})"
+
+
+def iter_ai_response(
+    system_instruction: str,
+    history_messages: list,
     new_user_message: str,
     preferred_provider: Optional[str] = "auto",
     custom_model_id: Optional[str] = None,
     custom_api_key: Optional[str] = None,
     custom_provider: Optional[str] = None,
-    return_model: bool = False,
-    return_metrics: bool = False
+    stream: bool = True,
 ):
+    """
+    Unified AI router yielding real-time token deltas:
+      - ("delta", text_chunk)
+      - ("done", full_text, model_label, metrics_meta)
+    Automatically falls back across providers/keys if a failure occurs before tokens stream.
+    """
     ai_provider = os.getenv("AI_PROVIDER", "auto").strip().lower()
     ollama_model = os.getenv("OLLAMA_MODEL", "engibot-model").strip()
     ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
 
-    # Pull unified runtime hyperparameters configured via Admin Control Center
     runtime_cfg = globals().get("BOT_RUNTIME_CONFIG", {})
     runtime_temp = float(runtime_cfg.get("temperature", 0.2))
     runtime_top_p = float(runtime_cfg.get("top_p", 0.9))
@@ -1522,599 +1649,484 @@ def generate_ai_response(
             "total_tokens": p_tok + c_tok,
         })
 
-    def _build_chat_messages(include_system: bool = True) -> list:
-        """Normalize conversation history into clean alternating user/assistant turns."""
-        msgs = []
-        if include_system and system_instruction:
-            msgs.append({"role": "system", "content": system_instruction})
+    def _iter_openai_compatible(provider: str, target_model: Optional[str] = None, user_key: Optional[str] = None, strict: bool = False):
+        if provider == "groq":
+            keys = _collect_api_keys("GROQ_API_KEY", "GROQ_API_KEY", user_key)
+            if not keys:
+                if strict:
+                    raise Exception("No Groq API key configured. Please provide a Groq API Key in Custom Model settings.")
+                return
+            configured_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+            default_models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+            url = "https://api.groq.com/openai/v1/chat/completions"
+            timeout_val = (10, 45) if stream else 30
+            retry_break_codes = (429, 401, 403)
+        else:
+            keys = _collect_api_keys("OPENROUTER_API_KEY", "OPENROUTER_API_KEY", user_key)
+            if not keys:
+                if strict:
+                    raise Exception("No OpenRouter API key configured. Please provide an OpenRouter API key in Custom Model settings.")
+                return
+            configured_model = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free").strip()
+            default_models = [
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                "nvidia/nemotron-3.5-lightning:free",
+                "cohere/north-mini-code:free",
+            ]
+            url = "https://openrouter.ai/api/v1/chat/completions"
+            timeout_val = (10, 55) if stream else 35
+            retry_break_codes = (429, 402, 401)
 
-        turns = []
-        for msg in history_messages or []:
-            raw_content = (getattr(msg, "content", "") or "").strip()
-            if not raw_content:
-                continue
-            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
-            if turns and turns[-1]["role"] == role:
-                turns[-1]["content"] = f"{turns[-1]['content']}\n\n{raw_content}"
-            else:
-                turns.append({"role": role, "content": raw_content})
-
-        new_msg = (new_user_message or "").strip()
-        if turns and turns[-1]["role"] == "user":
-            if turns[-1]["content"] != new_msg:
-                turns[-1]["content"] = f"{turns[-1]['content']}\n\n{new_msg}"
-        elif new_msg:
-            turns.append({"role": "user", "content": new_msg})
-
-        msgs.extend(turns)
-        return msgs
-
-    # 0. Helper function to query Groq API (Ultra-fast 120B parameter and reasoning models)
-    def try_groq(target_model: Optional[str] = None, user_key: Optional[str] = None, strict: bool = False):
-        raw_key_str = os.getenv("GROQ_API_KEY", "").strip()
-        groq_keys = []
-        if user_key and user_key.strip():
-            groq_keys.append(user_key.strip())
-        if raw_key_str:
-            groq_keys.extend([k.strip() for k in raw_key_str.split(",") if k.strip()])
-        for i in range(1, 10):
-            k = os.getenv(f"GROQ_API_KEY_{i}", "").strip()
-            if k and k not in groq_keys:
-                groq_keys.append(k)
-
-        if not groq_keys:
-            if strict:
-                raise Exception("No Groq API key configured. Please provide a Groq API Key in Custom Model settings.")
-            return None
-
-        configured_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
         if strict and target_model:
             models_to_try = [target_model]
         elif target_model:
-            models_to_try = [target_model, configured_model, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+            models_to_try = [target_model] + ([configured_model] if provider == "groq" else []) + default_models
         else:
-            models_to_try = [configured_model, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+            models_to_try = [configured_model] + default_models
         unique_models = list(dict.fromkeys([m for m in models_to_try if m]))
-
-        messages_payload = _build_chat_messages(include_system=True)
+        messages_payload = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=True)
 
         last_error = None
-        for key in groq_keys:
-            headers = {
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "User-Agent": "EngiBot/1.0"
-            }
+        for key in keys:
+            if provider == "groq":
+                headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "EngiBot/1.0"}
+            else:
+                headers = {
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://engibot.pages.dev",
+                    "X-Title": "EngiBot AI Assistant",
+                }
             for model_name in unique_models:
+                emitted_any = False
                 try:
                     payload = {
                         "model": model_name,
                         "messages": messages_payload,
                         "temperature": runtime_temp,
                         "top_p": runtime_top_p,
-                        "max_tokens": runtime_max_tokens
+                        "max_tokens": runtime_max_tokens,
+                        "stream": stream,
                     }
                     t_start = time.perf_counter()
-                    res = requests.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers=headers,
-                        json=payload,
-                        timeout=30
-                    )
-                    elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-                    if res.status_code == 200:
-                        result = res.json()
-                        choices = result.get("choices", [])
-                        if choices:
-                            if "120b" in model_name:
-                                label = "Groq 120B Flagship"
-                            elif "qwen" in model_name:
-                                label = "Qwen 27B Reasoning"
-                            else:
-                                label = f"Groq ({model_name})"
-                            content_out = choices[0]["message"]["content"]
-                            _record_meta("groq", model_name, elapsed_ms, result.get("usage"), messages_payload, content_out)
-                            return content_out, label
-                    else:
-                        last_error = f"Groq {model_name} HTTP {res.status_code}: {res.text[:140]}"
-                        print(f"[GROQ WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
+                    res = requests.post(url, headers=headers, json=payload, timeout=timeout_val, stream=stream)
+                    if res.status_code != 200:
+                        last_error = f"{provider.upper()} {model_name} HTTP {res.status_code}: {res.text[:140]}"
+                        print(f"[{provider.upper()} WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
                         if strict:
                             err_msg = res.text[:200]
                             try:
                                 ej = res.json()
                                 if "error" in ej and "message" in ej["error"]:
                                     err_msg = ej["error"]["message"]
-                            except:
+                            except Exception:
                                 pass
                             raise Exception(f"HTTP {res.status_code}: {err_msg}")
-                        if res.status_code in (429, 401, 403):
+                        if res.status_code in retry_break_codes:
                             break
+                        continue
+
+                    label = _format_provider_label(provider, model_name)
+                    if not stream:
+                        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                        result = res.json()
+                        choices = result.get("choices", [])
+                        if choices:
+                            content_out = choices[0]["message"]["content"] or ""
+                            _record_meta(provider, model_name, elapsed_ms, result.get("usage"), messages_payload, content_out)
+                            yield ("delta", content_out)
+                            yield ("done", content_out, label, dict(last_meta))
+                            return
+                        continue
+
+                    collected = []
+                    usage_obj = None
+                    for raw_line in res.iter_lines(decode_unicode=True):
+                        if not raw_line:
+                            continue
+                        line = raw_line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_json = json.loads(data_str)
+                        except Exception:
+                            continue
+                        if isinstance(chunk_json.get("usage"), dict):
+                            usage_obj = chunk_json["usage"]
+                        choices = chunk_json.get("choices") or []
+                        if choices:
+                            delta_text = choices[0].get("delta", {}).get("content")
+                            if delta_text:
+                                emitted_any = True
+                                collected.append(delta_text)
+                                yield ("delta", delta_text)
+
+                    full_text = "".join(collected)
+                    if full_text:
+                        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                        _record_meta(provider, model_name, elapsed_ms, usage_obj, messages_payload, full_text)
+                        yield ("done", full_text, label, dict(last_meta))
+                        return
                 except Exception as e:
+                    if emitted_any:
+                        # Stream already started yielding; preserve partial output cleanly rather than splicing two models
+                        full_text = "".join(collected) if 'collected' in locals() else ""
+                        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                        _record_meta(provider, model_name, elapsed_ms, None, messages_payload, full_text)
+                        yield ("done", full_text, _format_provider_label(provider, model_name), dict(last_meta))
+                        return
                     last_error = str(e)
                     if strict:
                         raise e
-                    print(f"[GROQ EXCEPTION] {model_name}: {e}. Trying next...")
+                    print(f"[{provider.upper()} EXCEPTION] {model_name}: {e}. Trying next...")
 
         if last_error:
             if strict:
-                raise Exception(f"Groq execution failed: {last_error}")
-            print(f"[AI ROUTER] Groq failed: {last_error}")
-        return None
+                raise Exception(f"{provider.capitalize()} execution failed: {last_error}")
+            raise Exception(f"{provider.capitalize()} attempts failed: {last_error}")
 
-    # 1. Helper function to query Claude API (Anthropic Messages Endpoint)
-    def try_claude():
+    def _iter_claude():
         claude_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         if not claude_key:
-            return None
+            return
         claude_model = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022").strip()
-        claude_messages = _build_chat_messages(include_system=False)
-
+        claude_messages = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=False)
         headers = {
             "x-api-key": claude_key,
             "anthropic-version": "2023-06-01",
-            "content-type": "application/json"
+            "content-type": "application/json",
         }
         payload = {
             "model": claude_model,
             "max_tokens": max(runtime_max_tokens, 4096),
             "temperature": runtime_temp,
             "system": system_instruction,
-            "messages": claude_messages
+            "messages": claude_messages,
+            "stream": stream,
         }
         t_start = time.perf_counter()
-        res = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60)
-        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-        if res.status_code == 200:
+        res = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60, stream=stream)
+        if res.status_code != 200:
+            raise Exception(f"Claude API Error ({res.status_code}): {res.text}")
+
+        if not stream:
+            elapsed_ms = int((time.perf_counter() - t_start) * 1000)
             result = res.json()
             content_out = "".join([b.get("text", "") for b in result.get("content", [])])
             _record_meta("claude", claude_model, elapsed_ms, result.get("usage"), claude_messages, content_out)
-            return content_out, f"Claude ({claude_model})"
-        else:
-            raise Exception(f"Claude API Error ({res.status_code}): {res.text}")
+            yield ("delta", content_out)
+            yield ("done", content_out, f"Claude ({claude_model})", dict(last_meta))
+            return
 
-    # 2. Helper function to query local Ollama model
-    def try_ollama():
+        collected = []
+        usage_obj = {}
+        for raw_line in res.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                ev = json.loads(line[5:].strip())
+            except Exception:
+                continue
+            ev_type = ev.get("type")
+            if ev_type == "content_block_delta":
+                delta_text = ev.get("delta", {}).get("text")
+                if delta_text:
+                    collected.append(delta_text)
+                    yield ("delta", delta_text)
+            elif ev_type == "message_start" and isinstance(ev.get("message", {}).get("usage"), dict):
+                usage_obj.update(ev["message"]["usage"])
+            elif ev_type == "message_delta" and isinstance(ev.get("usage"), dict):
+                usage_obj.update(ev["usage"])
+
+        full_text = "".join(collected)
+        if full_text:
+            elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+            _record_meta("claude", claude_model, elapsed_ms, usage_obj, claude_messages, full_text)
+            yield ("done", full_text, f"Claude ({claude_model})", dict(last_meta))
+
+    def _iter_ollama():
         if not ollama_model:
-            return None
-        ollama_messages = _build_chat_messages(include_system=True)
+            return
+        ollama_messages = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=True)
         ollama_temp = float(os.getenv("OLLAMA_TEMPERATURE", str(runtime_temp)))
-
         payload = {
             "model": ollama_model,
             "messages": ollama_messages,
-            "stream": False,
-            "options": {
-                "temperature": ollama_temp,
-                "top_p": runtime_top_p,
-                "num_predict": runtime_max_tokens
-            }
+            "stream": stream,
+            "options": {"temperature": ollama_temp, "top_p": runtime_top_p, "num_predict": runtime_max_tokens},
         }
         t_start = time.perf_counter()
-        res = requests.post(f"{ollama_base_url}/api/chat", json=payload, timeout=(2.5, 90))
-        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-        if res.status_code == 200:
-            result = res.json()
-            content_out = result.get("message", {}).get("content", "")
-            ollama_usage = {
-                "prompt_tokens": result.get("prompt_eval_count") or 0,
-                "completion_tokens": result.get("eval_count") or 0,
-            }
-            _record_meta("ollama", ollama_model, elapsed_ms, ollama_usage, ollama_messages, content_out)
-            return content_out, f"Local Ollama ({ollama_model})"
-        else:
+        res = requests.post(f"{ollama_base_url}/api/chat", json=payload, timeout=(2.5, 90), stream=stream)
+        if res.status_code != 200:
             raise Exception(f"Ollama Error ({res.status_code}): {res.text}")
 
-    # 3. Helper function to query OpenRouter AI (with multi-key pool, model selection and custom user keys)
-    def try_openrouter(target_model: Optional[str] = None, user_key: Optional[str] = None, strict: bool = False):
-        raw_key_str = os.getenv("OPENROUTER_API_KEY", "").strip()
-        openrouter_keys = []
-        if user_key and user_key.strip():
-            openrouter_keys.append(user_key.strip())
-        if raw_key_str:
-            openrouter_keys.extend([k.strip() for k in raw_key_str.split(",") if k.strip()])
-        for i in range(1, 10):
-            k = os.getenv(f"OPENROUTER_API_KEY_{i}", "").strip()
-            if k and k not in openrouter_keys:
-                openrouter_keys.append(k)
+        if not stream:
+            elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+            result = res.json()
+            content_out = result.get("message", {}).get("content", "")
+            usage_obj = {"prompt_tokens": result.get("prompt_eval_count") or 0, "completion_tokens": result.get("eval_count") or 0}
+            _record_meta("ollama", ollama_model, elapsed_ms, usage_obj, ollama_messages, content_out)
+            yield ("delta", content_out)
+            yield ("done", content_out, f"Local Ollama ({ollama_model})", dict(last_meta))
+            return
 
-        if not openrouter_keys:
-            if strict:
-                raise Exception("No OpenRouter API key configured. Please provide an OpenRouter API key in Custom Model settings.")
-            return None
+        collected = []
+        usage_obj = {}
+        for raw_line in res.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            try:
+                obj = json.loads(raw_line)
+            except Exception:
+                continue
+            delta_text = obj.get("message", {}).get("content", "")
+            if delta_text:
+                collected.append(delta_text)
+                yield ("delta", delta_text)
+            if obj.get("done"):
+                usage_obj = {"prompt_tokens": obj.get("prompt_eval_count") or 0, "completion_tokens": obj.get("eval_count") or 0}
+                break
 
-        configured_model = os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free").strip()
-        if strict and target_model:
-            models_to_try = [target_model]
-        elif target_model:
-            models_to_try = [
-                target_model,
-                "nvidia/nemotron-3-ultra-550b-a55b:free",
-                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-                "nvidia/nemotron-3.5-lightning:free",
-                "cohere/north-mini-code:free"
-            ]
-        else:
-            models_to_try = [
-                configured_model,
-                "nvidia/nemotron-3-ultra-550b-a55b:free",
-                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-                "nvidia/nemotron-3.5-lightning:free",
-                "cohere/north-mini-code:free"
-            ]
-        unique_models = list(dict.fromkeys([m for m in models_to_try if m]))
+        full_text = "".join(collected)
+        if full_text:
+            elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+            _record_meta("ollama", ollama_model, elapsed_ms, usage_obj, ollama_messages, full_text)
+            yield ("done", full_text, f"Local Ollama ({ollama_model})", dict(last_meta))
 
-        messages_payload = _build_chat_messages(include_system=True)
-
-        last_error = None
-        for key in openrouter_keys:
-            headers = {
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": "https://engibot.pages.dev",
-                "X-Title": "EngiBot AI Assistant"
-            }
-            for model_name in unique_models:
-                try:
-                    payload = {
-                        "model": model_name,
-                        "messages": messages_payload,
-                        "temperature": runtime_temp,
-                        "top_p": runtime_top_p,
-                        "max_tokens": runtime_max_tokens
-                    }
-                    t_start = time.perf_counter()
-                    res = requests.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        headers=headers,
-                        json=payload,
-                        timeout=35
-                    )
-                    elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-                    if res.status_code == 200:
-                        result = res.json()
-                        choices = result.get("choices", [])
-                        if choices:
-                            if "nano-omni-30b" in model_name:
-                                label = "Nemotron 30B Omni Reasoning"
-                            elif "ultra-550b" in model_name:
-                                label = "Nemotron 550B Ultra"
-                            elif "north-mini-code" in model_name:
-                                label = "Cohere Mini Code"
-                            elif "nemotron-3.5" in model_name:
-                                label = "Nemotron 3.5 Cloud"
-                            else:
-                                label = f"OpenRouter ({model_name})"
-                            content_out = choices[0]["message"]["content"]
-                            _record_meta("openrouter", model_name, elapsed_ms, result.get("usage"), messages_payload, content_out)
-                            return content_out, label
-                    else:
-                        last_error = f"{model_name} HTTP {res.status_code}: {res.text[:140]}"
-                        print(f"[OPENROUTER WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
-                        if strict:
-                            err_msg = res.text[:200]
-                            try:
-                                ej = res.json()
-                                if "error" in ej and "message" in ej["error"]:
-                                    err_msg = ej["error"]["message"]
-                            except:
-                                pass
-                            raise Exception(f"HTTP {res.status_code}: {err_msg}")
-                        if res.status_code in (429, 402, 401):
-                            break
-                except Exception as e:
-                    last_error = str(e)
-                    if strict:
-                        raise e
-                    print(f"[OPENROUTER EXCEPTION] {model_name}: {e}. Trying next...")
-
-        if last_error:
-            if strict:
-                raise Exception(f"All keys/attempts failed: {last_error}")
-            raise Exception(f"All OpenRouter keys and models failed: {last_error}")
-        return None
-
-    # 4. Helper function to query AWS Bedrock
-    def try_bedrock():
+    def _iter_bedrock():
         aws_access_key = os.getenv("AWS_ACCESS_KEY_ID", "").strip()
         aws_secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", "").strip()
         if not (aws_access_key and aws_secret_key):
-            return None
-
+            return
         formatted_history = [
             {"role": m["role"], "content": [{"text": m["content"]}]}
-            for m in _build_chat_messages(include_system=False)
+            for m in _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=False)
         ]
-
         client = boto3.client(
-            service_name='bedrock-runtime',
+            service_name="bedrock-runtime",
             region_name=os.getenv("AWS_REGION", "us-east-1"),
             aws_access_key_id=aws_access_key,
-            aws_secret_access_key=aws_secret_key
+            aws_secret_access_key=aws_secret_key,
         )
         bedrock_model_id = os.getenv("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
         t_start = time.perf_counter()
+        if stream:
+            response = client.converse_stream(
+                modelId=bedrock_model_id,
+                messages=formatted_history,
+                system=[{"text": system_instruction}],
+                inferenceConfig={"temperature": runtime_temp, "topP": runtime_top_p, "maxTokens": runtime_max_tokens},
+            )
+            collected = []
+            usage_obj = None
+            for ev in response.get("stream", []):
+                delta = ev.get("contentBlockDelta", {}).get("delta", {}).get("text")
+                if delta:
+                    collected.append(delta)
+                    yield ("delta", delta)
+                if "metadata" in ev and isinstance(ev["metadata"].get("usage"), dict):
+                    usage_obj = ev["metadata"]["usage"]
+            full_text = "".join(collected)
+            if full_text:
+                elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                _record_meta("bedrock", bedrock_model_id, elapsed_ms, usage_obj, formatted_history, full_text)
+                yield ("done", full_text, "AWS Bedrock", dict(last_meta))
+            return
+
         response = client.converse(
             modelId=bedrock_model_id,
             messages=formatted_history,
             system=[{"text": system_instruction}],
-            inferenceConfig={
-                "temperature": runtime_temp,
-                "topP": runtime_top_p,
-                "maxTokens": runtime_max_tokens
-            }
+            inferenceConfig={"temperature": runtime_temp, "topP": runtime_top_p, "maxTokens": runtime_max_tokens},
         )
         elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-        content_out = response['output']['message']['content'][0]['text']
+        content_out = response["output"]["message"]["content"][0]["text"]
         _record_meta("bedrock", bedrock_model_id, elapsed_ms, response.get("usage"), formatted_history, content_out)
-        return content_out, "AWS Bedrock"
+        yield ("delta", content_out)
+        yield ("done", content_out, "AWS Bedrock", dict(last_meta))
 
-    def _format_result(text_val: str, label_val: str):
-        if return_metrics:
-            return text_val, label_val, dict(last_meta)
-        if return_model:
-            return text_val, label_val
-        return text_val
+    def _run_attempt(attempt_fn):
+        emitted = False
+        for ev in attempt_fn():
+            if ev[0] == "delta":
+                emitted = True
+            yield ev
+        if not emitted:
+            raise Exception("Empty response from provider")
 
-    def _dispatch_provider():
-        # Route according to preferred_provider selection (UI selector -> Admin config -> .env AI_PROVIDER)
-        raw_pref = (preferred_provider or "").strip().lower()
-        admin_default = (runtime_cfg.get("default_model") or "auto").strip().lower()
-        if raw_pref in ("", "auto"):
-            if admin_default not in ("", "auto"):
-                pref = admin_default
-            elif ai_provider not in ("", "auto"):
-                pref = ai_provider
+    raw_pref = (preferred_provider or "").strip().lower()
+    admin_default = (runtime_cfg.get("default_model") or "auto").strip().lower()
+    if raw_pref in ("", "auto"):
+        pref = admin_default if admin_default not in ("", "auto") else (ai_provider if ai_provider not in ("", "auto") else "auto")
+    else:
+        pref = raw_pref
+
+    known_builtin = {
+        "auto", "groq", "groq-120b", "qwen", "qwen-27b", "reasoning",
+        "nemotron-omni", "nemotron-30b", "omni", "nemotron-ultra", "nemotron-550b", "ultra",
+        "cohere-code", "code", "openrouter", "nemotron", "cloud",
+        "deepseek", "deepseek-r1", "deepseek-reasoner", "llama", "llama-3.3", "llama-70b",
+        "ollama", "local", "engibot-model", "claude", "anthropic",
+    }
+
+    # Case 0: Custom Model Selection
+    if pref == "custom" or (custom_model_id and pref not in known_builtin):
+        target_model = (custom_model_id or "deepseek/deepseek-r1").strip()
+        target_provider = (custom_provider or "").strip().lower()
+        if not target_provider:
+            if target_model.startswith(("openai/gpt-oss", "qwen/")) or (custom_api_key and custom_api_key.startswith("gsk_")):
+                target_provider = "groq"
             else:
-                pref = "auto"
-        else:
-            pref = raw_pref
-
-        known_builtin = {
-            "auto", "groq", "groq-120b", "qwen", "qwen-27b", "reasoning",
-            "nemotron-omni", "nemotron-30b", "omni", "nemotron-ultra", "nemotron-550b", "ultra",
-            "cohere-code", "code", "openrouter", "nemotron", "cloud",
-            "deepseek", "deepseek-r1", "deepseek-reasoner", "llama", "llama-3.3", "llama-70b",
-            "ollama", "local", "engibot-model", "claude", "anthropic"
-        }
-
-        # Case 0: Explicit CUSTOM Model Selection OR explicit custom_model_id provided
-        if pref == "custom" or (custom_model_id and pref not in known_builtin):
-            target_model = (custom_model_id or "deepseek/deepseek-r1").strip()
-            target_provider = (custom_provider or "").strip().lower()
-            if not target_provider:
-                if target_model.startswith(("openai/gpt-oss", "qwen/")) or (custom_api_key and custom_api_key.startswith("gsk_")):
-                    target_provider = "groq"
+                target_provider = "openrouter"
+        try:
+            for ev in _iter_openai_compatible(target_provider, target_model=target_model, user_key=custom_api_key, strict=True):
+                if ev[0] == "done":
+                    yield ("done", ev[1], f"Custom ({target_model})", ev[3])
                 else:
-                    target_provider = "openrouter"
+                    yield ev
+            return
+        except Exception as e:
+            err_msg = str(e)
+            user_notice = (
+                f"⚠️ **Custom Model Notice ({target_model})**\n\n"
+                f"Could not connect to `{target_model}` via `{target_provider.capitalize()}`.\n\n"
+                f"**Details**: {err_msg}\n\n"
+                f"**How to resolve:**\n"
+                f"1. **Paid Model Credits**: Models like `deepseek/deepseek-r1`, `meta-llama/llama-3.3-70b-instruct`, `anthropic/claude-3.5-sonnet`, and `google/gemini-2.0-flash-001` require an OpenRouter account with API credits. Open **Custom AI Model** settings to paste your API Key.\n"
+                f"2. **Or use verified free models**: Select **Groq 120B Flagship**, **Qwen 27B Deep Reasoning**, or **Nemotron 30B Omni** from the model dropdown for instant answers at zero cost."
+            )
+            yield ("delta", user_notice)
+            yield ("done", user_notice, f"Notice ({target_model})", dict(last_meta))
+            return
 
-            try:
-                if target_provider == "groq":
-                    res = try_groq(target_model=target_model, user_key=custom_api_key, strict=True)
-                else:
-                    res = try_openrouter(target_model=target_model, user_key=custom_api_key, strict=True)
-                if res:
-                    return res[0], f"Custom ({target_model})"
-            except Exception as e:
-                err_msg = str(e)
-                user_notice = (
-                    f"⚠️ **Custom Model Notice ({target_model})**\n\n"
-                    f"Could not connect to `{target_model}` via `{target_provider.capitalize()}`.\n\n"
-                    f"**Details**: {err_msg}\n\n"
-                    f"**How to resolve:**\n"
-                    f"1. **Paid Model Credits**: Models like `deepseek/deepseek-r1`, `meta-llama/llama-3.3-70b-instruct`, `anthropic/claude-3.5-sonnet`, and `google/gemini-2.0-flash-001` require an OpenRouter account with API credits. Open **Custom AI Model** settings to paste your API Key.\n"
-                    f"2. **Or use verified free models**: Select **Groq 120B Flagship**, **Qwen 27B Deep Reasoning**, or **Nemotron 30B Omni** from the model dropdown for instant answers at zero cost."
-                )
-                return user_notice, f"Notice ({target_model})"
-
-        # Case 1: Groq 120B Flagship
-        if pref in ("groq", "groq-120b"):
-            try:
-                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-                if groq_res:
-                    return groq_res
-            except Exception as e:
-                print(f"[AI ROUTER] Groq 120B failed ({e}). Falling back...")
-            try:
-                or_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
-                if or_res:
-                    return or_res
-            except Exception:
-                pass
-
-        # Case 2: Qwen 27B Deep Reasoning
-        elif pref in ("qwen", "qwen-27b", "reasoning"):
-            try:
-                qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
-                if qwen_res:
-                    return qwen_res
-            except Exception as e:
-                print(f"[AI ROUTER] Qwen 27B failed ({e}). Trying Nemotron Omni...")
-            try:
-                omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
-                if omni_res:
-                    return omni_res
-            except Exception:
-                pass
-
-        # Case 3: Nemotron 30B Omni Reasoning (OpenRouter free chain-of-thought)
-        elif pref in ("nemotron-omni", "nemotron-30b", "omni"):
-            try:
-                omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
-                if omni_res:
-                    return omni_res
-            except Exception as e:
-                print(f"[AI ROUTER] Nemotron Omni failed ({e}). Trying Qwen 27B...")
-            try:
-                qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
-                if qwen_res:
-                    return qwen_res
-            except Exception:
-                pass
-
-        # Case 4: Nemotron 550B Ultra (Massive 550B flagship scale)
-        elif pref in ("nemotron-ultra", "nemotron-550b", "ultra"):
-            try:
-                ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
-                if ultra_res:
-                    return ultra_res
-            except Exception as e:
-                print(f"[AI ROUTER] Nemotron 550B failed ({e}). Falling back to Groq 120B...")
-            try:
-                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-                if groq_res:
-                    return groq_res
-            except Exception:
-                pass
-
-        # Case 5: Cohere North Mini Code (Specialized code generation)
-        elif pref in ("cohere-code", "code"):
-            try:
-                code_res = try_openrouter(target_model="cohere/north-mini-code:free", user_key=custom_api_key)
-                if code_res:
-                    return code_res
-            except Exception as e:
-                print(f"[AI ROUTER] Cohere code failed ({e}). Falling back to Groq 120B...")
-            try:
-                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-                if groq_res:
-                    return groq_res
-            except Exception:
-                pass
-
-        # Case 6: OpenRouter Nemotron 3.5 Cloud
-        elif pref in ("openrouter", "nemotron", "cloud"):
-            try:
-                or_res = try_openrouter(target_model="nvidia/nemotron-3.5-lightning:free", user_key=custom_api_key)
-                if or_res:
-                    return or_res
-            except Exception as e:
-                print(f"[AI ROUTER] Nemotron 3.5 failed ({e}). Falling back to Groq...")
-            try:
-                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-                if groq_res:
-                    return groq_res
-            except Exception:
-                pass
-
-        # Case 7: DeepSeek R1 Selection
-        elif pref in ("deepseek", "deepseek-r1", "deepseek-reasoner"):
-            if custom_api_key:
-                try:
-                    ds_res = try_openrouter(target_model="deepseek/deepseek-r1", user_key=custom_api_key, strict=True)
-                    if ds_res:
-                        return ds_res[0], "DeepSeek R1"
-                except Exception as e:
-                    print(f"[AI ROUTER] User DeepSeek R1 key query failed: {e}")
-            qwen_res = try_groq(target_model="qwen/qwen3.8-27b")
-            if qwen_res:
-                return qwen_res[0], "Qwen 27B Reasoning"
-            omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
-            if omni_res:
-                return omni_res[0], "Nemotron 30B Omni Reasoning"
-
-        # Case 8: Meta Llama 3.3 70B Selection
-        elif pref in ("llama", "llama-3.3", "llama-70b"):
-            if custom_api_key:
-                try:
-                    llama_res = try_openrouter(target_model="meta-llama/llama-3.3-70b-instruct", user_key=custom_api_key, strict=True)
-                    if llama_res:
-                        return llama_res[0], "Llama 3.3 70B"
-                except Exception as e:
-                    print(f"[AI ROUTER] User Llama 3.3 key query failed: {e}")
-            ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free")
-            if ultra_res:
-                return ultra_res[0], "Nemotron 550B Ultra"
-            groq_res = try_groq(target_model="openai/gpt-oss-120b")
-            if groq_res:
-                return groq_res[0], "Groq 120B Flagship"
-
-        # Case 9: Explicitly selected Local Ollama (or custom-trained engibot-model)
-        elif pref in ("ollama", "local", "engibot-model"):
-            try:
-                ollama_res = try_ollama()
-                if ollama_res:
-                    return ollama_res
-            except Exception as e:
-                print(f"[AI ROUTER] Explicit Ollama request failed ({e}). Falling back to Groq...")
-            try:
-                groq_res = try_groq(target_model="openai/gpt-oss-120b")
-                if groq_res:
-                    return groq_res
-            except Exception:
-                pass
-
-        # Case 10: Auto Smart Cascade
+    attempts = []
+    if pref in ("groq", "groq-120b"):
+        attempts = [
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+        ]
+    elif pref in ("qwen", "qwen-27b", "reasoning"):
+        attempts = [
+            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
+        ]
+    elif pref in ("nemotron-omni", "nemotron-30b", "omni"):
+        attempts = [
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
+            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
+        ]
+    elif pref in ("nemotron-ultra", "nemotron-550b", "ultra"):
+        attempts = [
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
+        ]
+    elif pref in ("cohere-code", "code"):
+        attempts = [
+            lambda: _iter_openai_compatible("openrouter", "cohere/north-mini-code:free", custom_api_key),
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
+        ]
+    elif pref in ("openrouter", "nemotron", "cloud"):
+        attempts = [
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-lightning:free", custom_api_key),
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
+        ]
+    elif pref in ("deepseek", "deepseek-r1", "deepseek-reasoner"):
+        if custom_api_key:
+            attempts.append(lambda: _iter_openai_compatible("openrouter", "deepseek/deepseek-r1", custom_api_key, strict=True))
+        attempts.extend([
+            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b"),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+        ])
+    elif pref in ("llama", "llama-3.3", "llama-70b"):
+        if custom_api_key:
+            attempts.append(lambda: _iter_openai_compatible("openrouter", "meta-llama/llama-3.3-70b-instruct", custom_api_key, strict=True))
+        attempts.extend([
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b"),
+        ])
+    elif pref in ("ollama", "local", "engibot-model"):
+        attempts = [
+            _iter_ollama,
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b"),
+        ]
+    else:
+        # Auto smart cascade
         if ai_provider in ("ollama", "local"):
-            try:
-                ollama_res = try_ollama()
-                if ollama_res:
-                    return ollama_res
-            except Exception as e:
-                print(f"[AI ROUTER] Local Ollama unavailable ({e}). Falling back to Cloud AI...")
-
+            attempts.append(_iter_ollama)
         if os.getenv("GROQ_API_KEY", "").strip():
-            try:
-                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-                if groq_res:
-                    return groq_res[0], "Groq 120B Flagship"
-            except Exception as e:
-                print(f"[AI ROUTER] Groq 120B warning ({e}). Trying Qwen 27B...")
-
-        try:
-            qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
-            if qwen_res:
-                return qwen_res[0], "Qwen 27B Reasoning"
-        except Exception:
-            pass
-
-        try:
-            ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
-            if ultra_res:
-                return ultra_res
-        except Exception:
-            pass
-
-        try:
-            omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
-            if omni_res:
-                return omni_res
-        except Exception:
-            pass
-
+            attempts.append(lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key))
+        attempts.extend([
+            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
+        ])
         if ai_provider in ("claude", "anthropic") or os.getenv("ANTHROPIC_API_KEY", "").strip():
-            try:
-                claude_res = try_claude()
-                if claude_res:
-                    return claude_res
-            except Exception as e:
-                print(f"[AI ROUTER] Claude API unavailable ({e}). Falling back...")
-
+            attempts.append(_iter_claude)
         if ai_provider not in ("ollama", "local"):
-            try:
-                ollama_res = try_ollama()
-                if ollama_res:
-                    return ollama_res
-            except Exception as e:
-                print(f"[AI ROUTER] Ollama local model not available ({e}). Falling back...")
+            attempts.append(_iter_ollama)
+        attempts.extend([
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-lightning:free", custom_api_key),
+            _iter_bedrock,
+        ])
 
+    for attempt_fn in attempts:
+        emitted_in_attempt = False
         try:
-            or_res = try_openrouter(target_model="nvidia/nemotron-3.5-lightning:free", user_key=custom_api_key)
-            if or_res:
-                return or_res
-        except Exception as e:
-            print(f"[AI ROUTER] OpenRouter error: {e}")
+            for ev in attempt_fn():
+                if ev[0] == "delta":
+                    emitted_in_attempt = True
+                    yield ev
+                elif ev[0] == "done":
+                    yield ev
+                    return
+        except Exception as exc:
+            if emitted_in_attempt:
+                raise
+            print(f"[AI ROUTER] Attempt failed ({exc}). Trying next fallback...")
+            continue
 
-        try:
-            bedrock_res = try_bedrock()
-            if bedrock_res:
-                return bedrock_res
-        except Exception as e:
-            print(f"[AI ROUTER] Bedrock error: {e}")
+    raise Exception("No AI provider responded successfully. Please check your Groq or OpenRouter configuration in backend/.env")
 
-        raise Exception("No AI provider responded successfully. Please check your Groq or OpenRouter configuration in backend/.env")
 
-    out_text, out_label = _dispatch_provider()
-    return _format_result(out_text, out_label)
+def generate_ai_response(
+    system_instruction: str,
+    history_messages: list,
+    new_user_message: str,
+    preferred_provider: Optional[str] = "auto",
+    custom_model_id: Optional[str] = None,
+    custom_api_key: Optional[str] = None,
+    custom_provider: Optional[str] = None,
+    return_model: bool = False,
+    return_metrics: bool = False
+):
+    out_text = ""
+    out_label = "auto"
+    out_meta: Dict[str, Any] = {}
+    for ev in iter_ai_response(
+        system_instruction=system_instruction,
+        history_messages=history_messages,
+        new_user_message=new_user_message,
+        preferred_provider=preferred_provider,
+        custom_model_id=custom_model_id,
+        custom_api_key=custom_api_key,
+        custom_provider=custom_provider,
+        stream=False,
+    ):
+        if ev[0] == "done":
+            out_text, out_label, out_meta = ev[1], ev[2], ev[3]
+
+    if return_metrics:
+        return out_text, out_label, out_meta
+    if return_model:
+        return out_text, out_label
+    return out_text
 
 TRIVIAL_FRONTEND_PROMPT_PREFIX = "you are an expert "
 
@@ -2143,181 +2155,170 @@ def submit_message_feedback(message_id: int, req: MessageFeedbackRequest, db: Se
     db.commit()
     return {"status": "success", "message_id": msg.id, "feedback": msg.feedback}
 
-@app.post("/api/chat")
-def chat(request: ChatRequest, db: Session = Depends(get_db)):
-    try:
-        runtime_cfg = globals().get("BOT_RUNTIME_CONFIG", {})
+def _persist_chat_exchange(
+    db: Session,
+    *,
+    user_id: int,
+    conv_id: int,
+    conv_discipline: str,
+    user_msg_fields: Dict[str, Any],
+    ai_text: str,
+    model_used: str,
+    active_mode: str,
+    active_lang: str,
+    ai_attachment_url: Optional[str] = None,
+    ai_attachment_type: Optional[str] = None,
+    ai_file_name: Optional[str] = None,
+    ai_file_size: Optional[int] = None,
+) -> ChatMessage:
+    user_msg = ChatMessage(**user_msg_fields)
+    ai_msg = ChatMessage(
+        user_id=user_id,
+        conversation_id=conv_id,
+        role="ai",
+        content=ai_text,
+        discipline=conv_discipline,
+        attachment_url=ai_attachment_url,
+        attachment_type=ai_attachment_type,
+        file_name=ai_file_name,
+        file_size=ai_file_size,
+        mode=active_mode,
+        language=active_lang,
+        model=model_used,
+    )
+    db.add(user_msg)
+    db.add(ai_msg)
+    conv_obj = db.query(Conversation).filter(Conversation.id == conv_id).first()
+    if conv_obj:
+        conv_obj.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(ai_msg)
+    return ai_msg
 
-        # Verify user exists and is active before proceeding
-        user = db.query(User).filter(User.id == request.user_id).first()
-        if not user:
-            raise HTTPException(status_code=401, detail="User account session not found. Please sign in again.")
-        if getattr(user, "is_active", 1) == 0:
-            raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator.")
 
-        is_admin_account = bool(user.email and user.email.strip().lower() in [e.lower() for e in ADMIN_EMAILS])
-        if runtime_cfg.get("maintenance_mode", False) and not is_admin_account:
-            raise HTTPException(
-                status_code=503,
-                detail="EngiBot is currently in maintenance mode. Only Super Admins have access during maintenance."
-            )
+def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
+    runtime_cfg = globals().get("BOT_RUNTIME_CONFIG", {})
 
-        conv = None
-        if request.conversation_id:
-            conv = db.query(Conversation).filter(
-                Conversation.id == request.conversation_id,
-                Conversation.user_id == request.user_id
-            ).first()
+    # Verify user exists and is active before proceeding
+    user = db.query(User).filter(User.id == request.user_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="User account session not found. Please sign in again.")
+    if getattr(user, "is_active", 1) == 0:
+        raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator.")
 
-        raw_message = request.message or ""
-        if runtime_cfg.get("pii_masking", True):
-            processed_message = redact_pii(raw_message)
-        else:
-            processed_message = raw_message
-
-        # If no active conversation session, auto-create one
-        if not conv:
-            first_line = processed_message.strip().split("\n")[0][:36]
-            clean_title = re.sub(r'[\r\n\t]+', ' ', first_line).strip()
-            if len(processed_message.strip()) > 36:
-                clean_title += "..."
-            conv = Conversation(
-                user_id=request.user_id,
-                title=clean_title or "New Chat",
-                discipline=request.discipline
-            )
-            db.add(conv)
-            db.commit()
-            db.refresh(conv)
-        elif conv.title in ("New Chat", "Untitled Chat") or not conv.title:
-            first_line = processed_message.strip().split("\n")[0][:36]
-            clean_title = re.sub(r'[\r\n\t]+', ' ', first_line).strip()
-            if len(processed_message.strip()) > 36:
-                clean_title += "..."
-            conv.title = clean_title or "New Chat"
-
-        # Lookup user profile to dynamically compose the full structured system prompt
-        user_role = user.role if user and user.role else "student"
-        user_univ = user.university if user and user.university else "BPUT"
-        user_sem = user.semester if user and user.semester else 5
-        active_mode = request.mode or (user.preferred_mode if user and user.preferred_mode else "learn")
-        active_lang = request.language or (user.preferred_language if user and user.preferred_language else "en")
-
-        disc_key = (request.discipline or "general").lower().strip()
-        admin_branch_prompt = runtime_cfg.get("prompts", {}).get(disc_key)
-        enforce_boundary = bool(runtime_cfg.get("boundary_enforcement", True))
-
-        effective_system_instruction = build_system_prompt(
-            discipline=request.discipline,
-            mode=active_mode,
-            role=user_role,
-            university=user_univ,
-            semester=user_sem,
-            language=active_lang,
-            custom_branch_prompt=admin_branch_prompt,
-            enforce_boundary=enforce_boundary
+    is_admin_account = bool(user.email and user.email.strip().lower() in [e.lower() for e in ADMIN_EMAILS])
+    if runtime_cfg.get("maintenance_mode", False) and not is_admin_account:
+        raise HTTPException(
+            status_code=503,
+            detail="EngiBot is currently in maintenance mode. Only Super Admins have access during maintenance."
         )
 
-        # Preserve genuine non-stub custom caller instructions without discarding MASTER_PROTOCOL
-        caller_prompt = (request.system_instruction or "").strip()
-        is_legacy_stub = (
-            not caller_prompt
-            or (caller_prompt.lower().startswith(TRIVIAL_FRONTEND_PROMPT_PREFIX) and len(caller_prompt) < 220)
-        )
-        if not is_legacy_stub:
-            effective_system_instruction = f"{effective_system_instruction}\n\n[SESSION CONTEXT]\n{caller_prompt}"
+    conv = None
+    if request.conversation_id:
+        conv = db.query(Conversation).filter(
+            Conversation.id == request.conversation_id,
+            Conversation.user_id == request.user_id
+        ).first()
 
-        # Retrieve previous messages for context (most recent 20 in deterministic chronological order)
-        recent_msgs = db.query(ChatMessage).filter(
-            ChatMessage.conversation_id == conv.id
-        ).order_by(ChatMessage.timestamp.desc(), ChatMessage.id.desc()).limit(24).all()
-        history_msgs = [
-            m for m in reversed(recent_msgs)
-            if (m.content or "").strip()
-            and getattr(m, "model", None) not in ("Branch Boundary Guard", "Content Moderation Guard")
-            and not (m.role == "ai" and (m.content or "").startswith("Error:"))
-        ][-20:]
+    raw_message = request.message or ""
+    if runtime_cfg.get("pii_masking", True):
+        processed_message = redact_pii(raw_message)
+    else:
+        processed_message = raw_message
 
-        user_msg = ChatMessage(
+    if not conv:
+        first_line = processed_message.strip().split("\n")[0][:36]
+        clean_title = re.sub(r'[\r\n\t]+', ' ', first_line).strip()
+        if len(processed_message.strip()) > 36:
+            clean_title += "..."
+        conv = Conversation(
             user_id=request.user_id,
-            conversation_id=conv.id,
-            role="user",
-            content=processed_message,
-            discipline=request.discipline,
-            attachment_url=request.attachment_url,
-            attachment_type=request.attachment_type,
-            file_name=request.file_name,
-            file_size=request.file_size,
-            mode=active_mode,
-            language=active_lang
+            title=clean_title or "New Chat",
+            discipline=request.discipline
         )
+        db.add(conv)
+        db.commit()
+        db.refresh(conv)
+    elif conv.title in ("New Chat", "Untitled Chat") or not conv.title:
+        first_line = processed_message.strip().split("\n")[0][:36]
+        clean_title = re.sub(r'[\r\n\t]+', ' ', first_line).strip()
+        if len(processed_message.strip()) > 36:
+            clean_title += "..."
+        conv.title = clean_title or "New Chat"
+        db.commit()
 
-        # Content Moderation / Prompt-Injection Check (respecting admin toggle)
-        if runtime_cfg.get("content_moderation", True):
-            mod_issue = detect_moderation_or_injection(processed_message)
-            if mod_issue:
-                fallback_msg = (
-                    runtime_cfg.get("fallback_message")
-                    or "Request blocked by EngiBot Content Moderation Guard. Please ask a valid engineering question."
-                )
-                ai_msg = ChatMessage(
-                    user_id=request.user_id,
-                    conversation_id=conv.id,
-                    role="ai",
-                    content=fallback_msg,
-                    discipline=request.discipline,
-                    mode=active_mode,
-                    language=active_lang,
-                    model="Content Moderation Guard"
-                )
-                db.add(user_msg)
-                db.add(ai_msg)
-                conv.updated_at = datetime.utcnow()
-                db.commit()
-                db.refresh(ai_msg)
-                record_ai_usage(
-                    db,
-                    user_id=request.user_id,
-                    conversation_id=conv.id,
-                    discipline=disc_key,
-                    mode=active_mode,
-                    provider="guard",
-                    model_name="Content Moderation Guard",
-                    latency_ms=2,
-                    prompt_tokens=estimate_tokens(processed_message),
-                    completion_tokens=estimate_tokens(fallback_msg),
-                    status="moderation_blocked",
-                    error_message=mod_issue,
-                )
-                return {
-                    "response": fallback_msg,
-                    "message_id": ai_msg.id,
-                    "model_used": "Content Moderation Guard",
-                    "conversation_id": conv.id,
-                    "title": conv.title,
-                    "discipline": conv.discipline,
-                    "mode": active_mode
-                }
+    user_role = user.role if user and user.role else "student"
+    user_univ = user.university if user and user.university else "BPUT"
+    user_sem = user.semester if user and user.semester else 5
+    active_mode = request.mode or (user.preferred_mode if user and user.preferred_mode else "learn")
+    active_lang = request.language or (user.preferred_language if user and user.preferred_language else "en")
 
-        # Strict Engineering Branch Domain Boundary Check (respecting admin toggle)
-        branch_mismatch = detect_branch_mismatch(processed_message, request.discipline) if enforce_boundary else None
-        if branch_mismatch:
-            refusal_text = format_branch_mismatch_response(branch_mismatch)
-            ai_msg = ChatMessage(
-                user_id=request.user_id,
-                conversation_id=conv.id,
-                role="ai",
-                content=refusal_text,
-                discipline=request.discipline,
-                mode=active_mode,
-                language=active_lang,
-                model="Branch Boundary Guard"
+    disc_key = (request.discipline or "general").lower().strip()
+    admin_branch_prompt = runtime_cfg.get("prompts", {}).get(disc_key)
+    enforce_boundary = bool(runtime_cfg.get("boundary_enforcement", True))
+
+    effective_system_instruction = build_system_prompt(
+        discipline=request.discipline,
+        mode=active_mode,
+        role=user_role,
+        university=user_univ,
+        semester=user_sem,
+        language=active_lang,
+        custom_branch_prompt=admin_branch_prompt,
+        enforce_boundary=enforce_boundary
+    )
+
+    caller_prompt = (request.system_instruction or "").strip()
+    is_legacy_stub = (
+        not caller_prompt
+        or (caller_prompt.lower().startswith(TRIVIAL_FRONTEND_PROMPT_PREFIX) and len(caller_prompt) < 220)
+    )
+    if not is_legacy_stub:
+        effective_system_instruction = f"{effective_system_instruction}\n\n[SESSION CONTEXT]\n{caller_prompt}"
+
+    recent_msgs = db.query(ChatMessage).filter(
+        ChatMessage.conversation_id == conv.id
+    ).order_by(ChatMessage.timestamp.desc(), ChatMessage.id.desc()).limit(24).all()
+    history_msgs = [
+        m for m in reversed(recent_msgs)
+        if (m.content or "").strip()
+        and getattr(m, "model", None) not in ("Branch Boundary Guard", "Content Moderation Guard")
+        and not (m.role == "ai" and (m.content or "").startswith("Error:"))
+    ][-20:]
+
+    user_msg_fields = {
+        "user_id": request.user_id,
+        "conversation_id": conv.id,
+        "role": "user",
+        "content": processed_message,
+        "discipline": request.discipline,
+        "attachment_url": request.attachment_url,
+        "attachment_type": request.attachment_type,
+        "file_name": request.file_name,
+        "file_size": request.file_size,
+        "mode": active_mode,
+        "language": active_lang,
+    }
+
+    # Content Moderation Guard
+    if runtime_cfg.get("content_moderation", True):
+        mod_issue = detect_moderation_or_injection(processed_message)
+        if mod_issue:
+            fallback_msg = (
+                runtime_cfg.get("fallback_message")
+                or "Request blocked by EngiBot Content Moderation Guard. Please ask a valid engineering question."
             )
-            db.add(user_msg)
-            db.add(ai_msg)
-            conv.updated_at = datetime.utcnow()
-            db.commit()
-            db.refresh(ai_msg)
+            ai_msg = _persist_chat_exchange(
+                db,
+                user_id=request.user_id,
+                conv_id=conv.id,
+                conv_discipline=request.discipline,
+                user_msg_fields=user_msg_fields,
+                ai_text=fallback_msg,
+                model_used="Content Moderation Guard",
+                active_mode=active_mode,
+                active_lang=active_lang,
+            )
             record_ai_usage(
                 db,
                 user_id=request.user_id,
@@ -2325,97 +2326,167 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
                 discipline=disc_key,
                 mode=active_mode,
                 provider="guard",
-                model_name="Branch Boundary Guard",
-                latency_ms=3,
+                model_name="Content Moderation Guard",
+                latency_ms=2,
                 prompt_tokens=estimate_tokens(processed_message),
-                completion_tokens=estimate_tokens(refusal_text),
-                status="boundary_blocked",
-                error_message=f"Cross-branch query routed to {branch_mismatch.get('target_discipline')}",
+                completion_tokens=estimate_tokens(fallback_msg),
+                status="moderation_blocked",
+                error_message=mod_issue,
             )
             return {
+                "blocked": True,
+                "payload": {
+                    "response": fallback_msg,
+                    "message_id": ai_msg.id,
+                    "model_used": "Content Moderation Guard",
+                    "conversation_id": conv.id,
+                    "title": conv.title,
+                    "discipline": conv.discipline,
+                    "mode": active_mode,
+                },
+            }
+
+    # Branch Domain Boundary Guard
+    branch_mismatch = detect_branch_mismatch(processed_message, request.discipline) if enforce_boundary else None
+    if branch_mismatch:
+        refusal_text = format_branch_mismatch_response(branch_mismatch)
+        ai_msg = _persist_chat_exchange(
+            db,
+            user_id=request.user_id,
+            conv_id=conv.id,
+            conv_discipline=request.discipline,
+            user_msg_fields=user_msg_fields,
+            ai_text=refusal_text,
+            model_used="Branch Boundary Guard",
+            active_mode=active_mode,
+            active_lang=active_lang,
+        )
+        record_ai_usage(
+            db,
+            user_id=request.user_id,
+            conversation_id=conv.id,
+            discipline=disc_key,
+            mode=active_mode,
+            provider="guard",
+            model_name="Branch Boundary Guard",
+            latency_ms=3,
+            prompt_tokens=estimate_tokens(processed_message),
+            completion_tokens=estimate_tokens(refusal_text),
+            status="boundary_blocked",
+            error_message=f"Cross-branch query routed to {branch_mismatch.get('target_discipline')}",
+        )
+        return {
+            "blocked": True,
+            "payload": {
                 "response": refusal_text,
                 "message_id": ai_msg.id,
                 "model_used": "Branch Boundary Guard",
                 "conversation_id": conv.id,
                 "title": conv.title,
                 "discipline": conv.discipline,
-                "mode": active_mode
-            }
+                "mode": active_mode,
+            },
+        }
 
-        # Augment prompt if attachment is provided
-        augmented_prompt = processed_message
-        if request.attachment_url:
-            att_type = (request.attachment_type or "file").upper()
-            att_info = f"\n\n[USER ATTACHED {att_type}: '{request.file_name or 'file'}']"
-            if request.file_text:
-                file_preview = redact_pii(request.file_text[:3500]) if runtime_cfg.get("pii_masking", True) else request.file_text[:3500]
-                att_info += f"\nFile content preview:\n```\n{file_preview}\n```"
-            elif request.attachment_type == "image":
-                att_info += "\n(The user has shared an engineering image / diagram for analysis.)"
-            elif request.attachment_type == "video":
-                att_info += "\n(The user has shared an engineering video file for discussion.)"
-            augmented_prompt = f"{augmented_prompt.strip()}\n{att_info}".strip()
+    # Augment prompt with attachment preview
+    augmented_prompt = processed_message
+    if request.attachment_url:
+        att_type = (request.attachment_type or "file").upper()
+        att_info = f"\n\n[USER ATTACHED {att_type}: '{request.file_name or 'file'}']"
+        if request.file_text:
+            file_preview = redact_pii(request.file_text[:3500]) if runtime_cfg.get("pii_masking", True) else request.file_text[:3500]
+            att_info += f"\nFile content preview:\n```\n{file_preview}\n```"
+        elif request.attachment_type == "image":
+            att_info += "\n(The user has shared an engineering image / diagram for analysis.)"
+        elif request.attachment_type == "video":
+            att_info += "\n(The user has shared an engineering video file for discussion.)"
+        augmented_prompt = f"{augmented_prompt.strip()}\n{att_info}".strip()
 
-        # Check for Image Generation Intent in user prompt
-        raw_msg = processed_message.strip()
-        is_image_intent = bool(re.search(
-            r"^(?:/image|/draw)\b|(?:\b(?:generate|draw|create|render|make)\b.*\b(?:image|diagram|schematic|drawing|sketch|picture|blueprint)\b)",
+    raw_msg = processed_message.strip()
+    is_image_intent = bool(re.search(
+        r"^(?:/image|/draw)\b|(?:\b(?:generate|draw|create|render|make)\b.*\b(?:image|diagram|schematic|drawing|sketch|picture|blueprint)\b)",
+        raw_msg,
+        re.IGNORECASE
+    ))
+
+    ai_attachment_url = None
+    ai_attachment_type = None
+    ai_file_name = None
+    ai_file_size = None
+
+    if is_image_intent:
+        clean_img_prompt = re.sub(
+            r"^(?:/image|/draw)\s*|^(?:generate|draw|create|render|make)\s+(?:an?\s+)?(?:image|diagram|schematic|drawing|sketch|picture|blueprint)\s+(?:of\s+)?",
+            "",
             raw_msg,
-            re.IGNORECASE
-        ))
+            flags=re.IGNORECASE
+        ).strip() or raw_msg
 
-        ai_attachment_url = None
-        ai_attachment_type = None
-        ai_file_name = None
-        ai_file_size = None
-
-        if is_image_intent:
-            clean_img_prompt = re.sub(
-                r"^(?:/image|/draw)\s*|^(?:generate|draw|create|render|make)\s+(?:an?\s+)?(?:image|diagram|schematic|drawing|sketch|picture|blueprint)\s+(?:of\s+)?",
-                "",
-                raw_msg,
-                flags=re.IGNORECASE
-            ).strip() or raw_msg
-
-            img_res = generate_image_file(
-                prompt=clean_img_prompt,
-                style="schematic",
-                discipline=request.discipline or "general",
-                preferred_model=request.model_provider
+        img_res = generate_image_file(
+            prompt=clean_img_prompt,
+            style="schematic",
+            discipline=request.discipline or "general",
+            preferred_model=request.model_provider
+        )
+        if img_res.get("success"):
+            ai_attachment_url = img_res["image_url"]
+            ai_attachment_type = "image"
+            ai_file_name = img_res["file_name"]
+            ai_file_size = img_res["file_size"]
+            augmented_prompt += (
+                f"\n\n[SYSTEM NOTICE: An engineering schematic '{img_res['file_name']}' has been researched by {img_res.get('researched_by', 'AI Engine')} "
+                f"under standard '{img_res.get('standard_cited', 'IEEE/ASME')}' and rendered for '{clean_img_prompt}'. "
+                f"Please provide a comprehensive technical breakdown of this schematic, including component ratings, operating principles, and standard citations.]"
             )
-            if img_res.get("success"):
-                ai_attachment_url = img_res["image_url"]
-                ai_attachment_type = "image"
-                ai_file_name = img_res["file_name"]
-                ai_file_size = img_res["file_size"]
-                augmented_prompt += (
-                    f"\n\n[SYSTEM NOTICE: An engineering schematic '{img_res['file_name']}' has been researched by {img_res.get('researched_by', 'AI Engine')} "
-                    f"under standard '{img_res.get('standard_cited', 'IEEE/ASME')}' and rendered for '{clean_img_prompt}'. "
-                    f"Please provide a comprehensive technical breakdown of this schematic, including component ratings, operating principles, and standard citations.]"
-                )
+
+    return {
+        "blocked": False,
+        "conv_id": conv.id,
+        "conv_title": conv.title,
+        "conv_discipline": conv.discipline,
+        "disc_key": disc_key,
+        "active_mode": active_mode,
+        "active_lang": active_lang,
+        "user_msg_fields": user_msg_fields,
+        "effective_system_instruction": effective_system_instruction,
+        "history_msgs": history_msgs,
+        "augmented_prompt": augmented_prompt,
+        "ai_attachment_url": ai_attachment_url,
+        "ai_attachment_type": ai_attachment_type,
+        "ai_file_name": ai_file_name,
+        "ai_file_size": ai_file_size,
+    }
+
+
+@app.post("/api/chat")
+def chat(request: ChatRequest, db: Session = Depends(get_db)):
+    try:
+        ctx = _prepare_chat_turn(request, db)
+        if ctx["blocked"]:
+            return ctx["payload"]
 
         try:
             ai_text, model_used, metrics_meta = generate_ai_response(
-                system_instruction=effective_system_instruction,
-                history_messages=history_msgs,
-                new_user_message=augmented_prompt,
+                system_instruction=ctx["effective_system_instruction"],
+                history_messages=ctx["history_msgs"],
+                new_user_message=ctx["augmented_prompt"],
                 preferred_provider=request.model_provider,
                 custom_model_id=request.custom_model_id,
                 custom_api_key=request.custom_api_key,
                 custom_provider=request.custom_provider,
-                return_metrics=True
+                return_metrics=True,
             )
         except Exception as ai_err:
             record_ai_usage(
                 db,
                 user_id=request.user_id,
-                conversation_id=conv.id,
-                discipline=disc_key,
-                mode=active_mode,
+                conversation_id=ctx["conv_id"],
+                discipline=ctx["disc_key"],
+                mode=ctx["active_mode"],
                 provider=(request.model_provider or "auto"),
                 model_name=(request.custom_model_id or request.model_provider or "auto"),
                 latency_ms=0,
-                prompt_tokens=estimate_tokens(augmented_prompt),
+                prompt_tokens=estimate_tokens(ctx["augmented_prompt"]),
                 completion_tokens=0,
                 status="error",
                 error_message=str(ai_err),
@@ -2423,33 +2494,28 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             raise
 
         ai_text = clean_chatbot_response(ai_text)
-
-        ai_msg = ChatMessage(
+        ai_msg = _persist_chat_exchange(
+            db,
             user_id=request.user_id,
-            conversation_id=conv.id,
-            role="ai",
-            content=ai_text,
-            discipline=request.discipline,
-            attachment_url=ai_attachment_url,
-            attachment_type=ai_attachment_type,
-            file_name=ai_file_name,
-            file_size=ai_file_size,
-            mode=active_mode,
-            language=active_lang,
-            model=model_used
+            conv_id=ctx["conv_id"],
+            conv_discipline=request.discipline,
+            user_msg_fields=ctx["user_msg_fields"],
+            ai_text=ai_text,
+            model_used=model_used,
+            active_mode=ctx["active_mode"],
+            active_lang=ctx["active_lang"],
+            ai_attachment_url=ctx["ai_attachment_url"],
+            ai_attachment_type=ctx["ai_attachment_type"],
+            ai_file_name=ctx["ai_file_name"],
+            ai_file_size=ctx["ai_file_size"],
         )
-        db.add(user_msg)
-        db.add(ai_msg)
-        conv.updated_at = datetime.utcnow()
-        db.commit()
-        db.refresh(ai_msg)
 
         record_ai_usage(
             db,
             user_id=request.user_id,
-            conversation_id=conv.id,
-            discipline=disc_key,
-            mode=active_mode,
+            conversation_id=ctx["conv_id"],
+            discipline=ctx["disc_key"],
+            mode=ctx["active_mode"],
             provider=metrics_meta.get("provider", "unknown"),
             model_name=metrics_meta.get("model_id", model_used),
             latency_ms=metrics_meta.get("latency_ms", 0),
@@ -2462,14 +2528,14 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             "response": ai_text,
             "message_id": ai_msg.id,
             "model_used": model_used,
-            "conversation_id": conv.id,
-            "title": conv.title,
-            "discipline": conv.discipline,
-            "mode": active_mode,
-            "attachment_url": ai_attachment_url,
-            "attachment_type": ai_attachment_type,
-            "file_name": ai_file_name,
-            "file_size": ai_file_size
+            "conversation_id": ctx["conv_id"],
+            "title": ctx["conv_title"],
+            "discipline": ctx["conv_discipline"],
+            "mode": ctx["active_mode"],
+            "attachment_url": ctx["ai_attachment_url"],
+            "attachment_type": ctx["ai_attachment_type"],
+            "file_name": ctx["ai_file_name"],
+            "file_size": ctx["ai_file_size"],
         }
 
     except HTTPException:
@@ -2477,6 +2543,153 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
     except Exception as e:
         print(f"Error in chat endpoint: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _sse_event(payload: Dict[str, Any]) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@app.post("/api/chat/stream")
+def chat_stream(request: ChatRequest, db: Session = Depends(get_db)):
+    try:
+        ctx = _prepare_chat_turn(request, db)
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"Error preparing chat stream: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+    def event_generator():
+        if ctx["blocked"]:
+            payload = ctx["payload"]
+            yield _sse_event({
+                "type": "meta",
+                "conversation_id": payload["conversation_id"],
+                "title": payload["title"],
+                "discipline": payload["discipline"],
+                "mode": payload["mode"],
+            })
+            text_out = payload["response"]
+            step = 18
+            for i in range(0, len(text_out), step):
+                yield _sse_event({"type": "delta", "content": text_out[i:i + step]})
+            yield _sse_event({"type": "done", **payload})
+            return
+
+        yield _sse_event({
+            "type": "meta",
+            "conversation_id": ctx["conv_id"],
+            "title": ctx["conv_title"],
+            "discipline": ctx["conv_discipline"],
+            "mode": ctx["active_mode"],
+            "attachment_url": ctx["ai_attachment_url"],
+            "attachment_type": ctx["ai_attachment_type"],
+            "file_name": ctx["ai_file_name"],
+            "file_size": ctx["ai_file_size"],
+        })
+
+        stripper = _StreamingThinkStripper()
+        raw_full = ""
+        model_used = "auto"
+        metrics_meta: Dict[str, Any] = {}
+
+        try:
+            for ev in iter_ai_response(
+                system_instruction=ctx["effective_system_instruction"],
+                history_messages=ctx["history_msgs"],
+                new_user_message=ctx["augmented_prompt"],
+                preferred_provider=request.model_provider,
+                custom_model_id=request.custom_model_id,
+                custom_api_key=request.custom_api_key,
+                custom_provider=request.custom_provider,
+                stream=True,
+            ):
+                if ev[0] == "delta":
+                    visible = stripper.feed(ev[1])
+                    if visible:
+                        yield _sse_event({"type": "delta", "content": visible})
+                elif ev[0] == "done":
+                    raw_full, model_used, metrics_meta = ev[1], ev[2], ev[3]
+
+            tail = stripper.flush()
+            if tail:
+                yield _sse_event({"type": "delta", "content": tail})
+
+            ai_text = clean_chatbot_response(raw_full)
+            with SessionLocal() as stream_db:
+                ai_msg = _persist_chat_exchange(
+                    stream_db,
+                    user_id=request.user_id,
+                    conv_id=ctx["conv_id"],
+                    conv_discipline=request.discipline,
+                    user_msg_fields=ctx["user_msg_fields"],
+                    ai_text=ai_text,
+                    model_used=model_used,
+                    active_mode=ctx["active_mode"],
+                    active_lang=ctx["active_lang"],
+                    ai_attachment_url=ctx["ai_attachment_url"],
+                    ai_attachment_type=ctx["ai_attachment_type"],
+                    ai_file_name=ctx["ai_file_name"],
+                    ai_file_size=ctx["ai_file_size"],
+                )
+                ai_msg_id = ai_msg.id
+                record_ai_usage(
+                    stream_db,
+                    user_id=request.user_id,
+                    conversation_id=ctx["conv_id"],
+                    discipline=ctx["disc_key"],
+                    mode=ctx["active_mode"],
+                    provider=metrics_meta.get("provider", "unknown"),
+                    model_name=metrics_meta.get("model_id", model_used),
+                    latency_ms=metrics_meta.get("latency_ms", 0),
+                    prompt_tokens=metrics_meta.get("prompt_tokens", 0),
+                    completion_tokens=metrics_meta.get("completion_tokens", 0),
+                    status="success",
+                )
+
+            yield _sse_event({
+                "type": "done",
+                "response": ai_text,
+                "message_id": ai_msg_id,
+                "model_used": model_used,
+                "conversation_id": ctx["conv_id"],
+                "title": ctx["conv_title"],
+                "discipline": ctx["conv_discipline"],
+                "mode": ctx["active_mode"],
+                "attachment_url": ctx["ai_attachment_url"],
+                "attachment_type": ctx["ai_attachment_type"],
+                "file_name": ctx["ai_file_name"],
+                "file_size": ctx["ai_file_size"],
+            })
+        except GeneratorExit:
+            return
+        except Exception as ai_err:
+            with SessionLocal() as err_db:
+                record_ai_usage(
+                    err_db,
+                    user_id=request.user_id,
+                    conversation_id=ctx["conv_id"],
+                    discipline=ctx["disc_key"],
+                    mode=ctx["active_mode"],
+                    provider=(request.model_provider or "auto"),
+                    model_name=(request.custom_model_id or request.model_provider or "auto"),
+                    latency_ms=0,
+                    prompt_tokens=estimate_tokens(ctx["augmented_prompt"]),
+                    completion_tokens=0,
+                    status="error",
+                    error_message=str(ai_err),
+                )
+            yield _sse_event({"type": "error", "detail": str(ai_err)})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 @app.post("/api/image/generate")
 def api_generate_image(req: ImageGenerateRequest, db: Session = Depends(get_db)):

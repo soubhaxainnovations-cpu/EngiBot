@@ -26,7 +26,7 @@ import {
   getPalette,
   resolveAttachmentUrl,
 } from './src/constants/config';
-import { apiRequest, getAuthHeaders } from './src/utils/formatters';
+import { apiRequest, getAuthHeaders, streamChatViaXHR } from './src/utils/formatters';
 import { copyOrShareText } from './src/utils/share';
 import FormattedAIMessage from './src/components/FormattedAIMessage';
 import AuthScreen from './src/components/AuthScreen';
@@ -104,6 +104,38 @@ export default function App() {
   const [currentConversationId, setCurrentConversationId] = useState(null);
 
   const flatListRef = useRef(null);
+  const streamAbortRef = useRef(null);
+  const streamTimerRef = useRef(null);
+  const activeStreamKeyRef = useRef(null);
+
+  const clearMobileStream = () => {
+    if (streamTimerRef.current) {
+      clearInterval(streamTimerRef.current);
+      streamTimerRef.current = null;
+    }
+    if (streamAbortRef.current) {
+      try { streamAbortRef.current(); } catch {}
+      streamAbortRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearMobileStream(), []);
+
+  const handleStopGeneration = () => {
+    const activeKey = activeStreamKeyRef.current;
+    clearMobileStream();
+    activeStreamKeyRef.current = null;
+    if (activeKey) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.clientKey === activeKey
+            ? { ...m, content: m.content || 'Generation stopped.', isStreaming: false }
+            : m
+        )
+      );
+    }
+    setIsChatLoading(false);
+  };
 
   // Initialize stored session & preferences
   useEffect(() => {
@@ -453,6 +485,9 @@ export default function App() {
         text: 'Log out',
         style: 'destructive',
         onPress: async () => {
+          clearMobileStream();
+          activeStreamKeyRef.current = null;
+          setIsChatLoading(false);
           await AsyncStorage.removeItem('chat_user');
           await AsyncStorage.removeItem('engibot_mode');
           setUser(null);
@@ -474,6 +509,9 @@ export default function App() {
   // CONVERSATION & CHAT ACTIONS
   // ==========================================
   const handleNewChat = () => {
+    clearMobileStream();
+    activeStreamKeyRef.current = null;
+    setIsChatLoading(false);
     setMessages([]);
     setInputMessage('');
     setSelectedAttachment(null);
@@ -483,6 +521,9 @@ export default function App() {
 
   const handleSelectConversation = (conv) => {
     if (!conv) return;
+    clearMobileStream();
+    activeStreamKeyRef.current = null;
+    setIsChatLoading(false);
     setCurrentConversationId(conv.id);
     if (conv.discipline) {
       const matched = DISCIPLINES.find((d) => d.id === conv.discipline);
@@ -614,66 +655,163 @@ export default function App() {
       file_size: fileSize,
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    const streamKey = `m-stream-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const aiPlaceholder = {
+      id: null,
+      clientKey: streamKey,
+      role: 'ai',
+      content: '',
+      isStreaming: true,
+      feedback: 0,
+    };
+
+    clearMobileStream();
+    activeStreamKeyRef.current = streamKey;
+
+    setMessages((prev) => [...prev, userMsg, aiPlaceholder]);
     if (typeof customText !== 'string') setInputMessage('');
     setSelectedAttachment(null);
     setIsChatLoading(true);
     scrollToEnd();
 
-    try {
-      const data = await apiRequest(`${apiUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
-        body: JSON.stringify({
-          user_id: user?.id,
-          conversation_id: currentConversationId,
-          message: text,
-          discipline: targetDiscipline.id,
-          system_instruction: '',
-          mode,
-          language,
-          model_provider: selectedModel,
-          attachment_url: fileUrl,
-          attachment_type: fileType,
-          file_name: fileName,
-          file_size: fileSize,
-        }),
-      }, 60000);
+    const chatBody = {
+      user_id: user?.id,
+      conversation_id: currentConversationId,
+      message: text,
+      discipline: targetDiscipline.id,
+      system_instruction: '',
+      mode,
+      language,
+      model_provider: selectedModel,
+      attachment_url: fileUrl,
+      attachment_type: fileType,
+      file_name: fileName,
+      file_size: fileSize,
+    };
 
-      setIsServerOffline(false);
-      if (data.conversation_id && !currentConversationId) {
-        setCurrentConversationId(data.conversation_id);
+    let targetText = '';
+    let displayedLen = 0;
+    let streamFinished = false;
+    let donePayload = null;
+    let metaAttachment = null;
+    let wasAborted = false;
+    let resolveDrain;
+    const drainPromise = new Promise((r) => { resolveDrain = r; });
+
+    streamTimerRef.current = setInterval(() => {
+      if (wasAborted) {
+        clearInterval(streamTimerRef.current);
+        streamTimerRef.current = null;
+        resolveDrain();
+        return;
+      }
+      if (displayedLen < targetText.length) {
+        const remaining = targetText.length - displayedLen;
+        const step = remaining > 240 ? Math.ceil(remaining / 7) : remaining > 60 ? 6 : remaining > 20 ? 3 : 2;
+        displayedLen = Math.min(targetText.length, displayedLen + step);
+        const visible = targetText.slice(0, displayedLen);
+        setMessages((prev) => prev.map((m) => (m.clientKey === streamKey ? { ...m, content: visible } : m)));
+      } else if (streamFinished) {
+        clearInterval(streamTimerRef.current);
+        streamTimerRef.current = null;
+        const finalContent = donePayload?.response ?? targetText;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.clientKey === streamKey
+              ? {
+                  ...m,
+                  id: donePayload?.message_id ?? m.id,
+                  content: finalContent,
+                  model_used: donePayload?.model_used || m.model_used,
+                  feedback: 0,
+                  isStreaming: false,
+                  attachment_url: donePayload?.attachment_url ?? metaAttachment?.attachment_url ?? m.attachment_url,
+                  attachment_type: donePayload?.attachment_type ?? metaAttachment?.attachment_type ?? m.attachment_type,
+                  file_name: donePayload?.file_name ?? metaAttachment?.file_name ?? m.file_name,
+                }
+              : m
+          )
+        );
+        setIsServerOffline(false);
+        if (donePayload?.conversation_id && !currentConversationId) {
+          setCurrentConversationId(donePayload.conversation_id);
+        }
+        fetchConversationsList();
+        scrollToEnd();
+        resolveDrain();
+      }
+    }, 18);
+
+    try {
+      const streamTask = streamChatViaXHR(`${apiUrl}/api/chat/stream`, {
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+        body: JSON.stringify(chatBody),
+        onMeta: (ev) => {
+          if (ev.conversation_id && !currentConversationId) {
+            setCurrentConversationId(ev.conversation_id);
+          }
+          if (ev.attachment_url) {
+            metaAttachment = ev;
+          }
+        },
+        onDelta: (chunk) => {
+          targetText += chunk;
+        },
+        onDone: (ev) => {
+          donePayload = ev;
+          targetText = ev.response ?? targetText;
+          streamFinished = true;
+        },
+      });
+      streamAbortRef.current = () => {
+        wasAborted = true;
+        streamTask.abort();
+        resolveDrain();
+      };
+
+      try {
+        const res = await streamTask.promise;
+        if (res?.aborted || wasAborted) return;
+        if (!streamFinished) streamFinished = true;
+      } catch (streamErr) {
+        if (!streamErr?.isStreamUnsupported) throw streamErr;
+        // Fallback to /api/chat with smooth live typing reveal
+        const data = await apiRequest(`${apiUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+          body: JSON.stringify(chatBody),
+        }, 60000);
+        donePayload = data;
+        targetText = data.response || '';
+        streamFinished = true;
       }
 
-      const aiMessage = {
-        id: data.message_id,
-        role: 'ai',
-        content: data.response,
-        model_used: data.model_used,
-        feedback: 0,
-        attachment_url: data.attachment_url,
-        attachment_type: data.attachment_type,
-        file_name: data.file_name,
-      };
-      setMessages((prev) => [...prev, aiMessage]);
-      fetchConversationsList();
-      scrollToEnd();
+      await drainPromise;
     } catch (err) {
+      if (wasAborted) return;
+      clearMobileStream();
+      resolveDrain();
       if (err.isNetworkError) setIsServerOffline(true);
       const errText = err.isNetworkError
         ? 'Could not reach the server. Please check your internet connection and try again.'
         : (err.message || 'Error generating response.');
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'ai',
-          content: `**Request Notice:** ${errText}`,
-          isError: true,
-          retryPrompt: text,
-        },
-      ]);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.clientKey === streamKey
+            ? {
+                ...m,
+                content: `**Request Notice:** ${errText}`,
+                isStreaming: false,
+                isError: true,
+                retryPrompt: text,
+              }
+            : m
+        )
+      );
       scrollToEnd();
     } finally {
+      activeStreamKeyRef.current = null;
+      streamAbortRef.current = null;
       setIsChatLoading(false);
     }
   };
@@ -912,7 +1050,7 @@ export default function App() {
           <FlatList
             ref={flatListRef}
             data={messages}
-            keyExtractor={(item, index) => (item.id ? `msg-${item.id}` : `idx-${index}`)}
+            keyExtractor={(item, index) => (item.clientKey || (item.id ? `msg-${item.id}` : `idx-${index}`))}
             contentContainerStyle={[styles.chatStream, messages.length === 0 && styles.chatStreamEmpty]}
             keyboardShouldPersistTaps="handled"
             onScroll={(e) => {
@@ -1045,9 +1183,23 @@ export default function App() {
                     </TouchableOpacity>
                   )}
 
-                  <FormattedAIMessage content={item.content} isDark={isDark} textStyle={styles.aiMsgText} />
+                  {item.isStreaming && !item.content ? (
+                    <View style={styles.thinkingRow}>
+                      <ActivityIndicator size="small" color={palette.accent} />
+                      <Text style={{ color: palette.textSecondary, fontSize: 13 }}>
+                        Thinking with {currentModelConfig.shortName}...
+                      </Text>
+                    </View>
+                  ) : (
+                    <>
+                      <FormattedAIMessage content={item.content} isDark={isDark} textStyle={styles.aiMsgText} />
+                      {item.isStreaming && (
+                        <Text style={{ color: palette.accent, fontSize: 14, fontWeight: '700', marginTop: 2 }}>▍</Text>
+                      )}
+                    </>
+                  )}
 
-                  {item.isError && item.retryPrompt ? (
+                  {item.isStreaming ? null : item.isError && item.retryPrompt ? (
                     <TouchableOpacity
                       style={[styles.retryChip, { backgroundColor: palette.surface, borderColor: palette.border }]}
                       onPress={() => handleSendMessage(item.retryPrompt)}
@@ -1112,7 +1264,7 @@ export default function App() {
               );
             }}
             ListFooterComponent={
-              isChatLoading ? (
+              isChatLoading && !messages.some((m) => m.isStreaming) ? (
                 <View style={styles.thinkingRow}>
                   <View style={[styles.aiAvatar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
                     <Ionicons name="sparkles" size={13} color={palette.accent} />
@@ -1167,7 +1319,14 @@ export default function App() {
               multiline
             />
 
-            {inputMessage.trim() || selectedAttachment ? (
+            {isChatLoading && !isUploading ? (
+              <TouchableOpacity
+                style={[styles.sendBtn, { backgroundColor: palette.danger }]}
+                onPress={handleStopGeneration}
+              >
+                <Ionicons name="stop" size={16} color="#ffffff" />
+              </TouchableOpacity>
+            ) : inputMessage.trim() || selectedAttachment ? (
               <TouchableOpacity
                 style={[styles.sendBtn, { backgroundColor: palette.primary }]}
                 onPress={() => handleSendMessage()}
