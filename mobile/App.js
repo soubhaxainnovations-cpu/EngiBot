@@ -25,7 +25,6 @@ import {
   DEFAULT_WEB_URL,
   DISCIPLINES,
   MODEL_OPTIONS,
-  SUGGESTIONS,
   getPalette,
   resolveAttachmentUrl,
 } from './src/constants/config';
@@ -59,7 +58,6 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState('auto');
   const [activeDiscipline, setActiveDiscipline] = useState(DISCIPLINES[0]);
   const [mode, setMode] = useState('learn');
-  const [language, setLanguage] = useState('en');
   const [platformConfig, setPlatformConfig] = useState({
     maintenance_mode: false,
     custom_greeting: '',
@@ -149,18 +147,16 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [storedTheme, storedModel, storedMode, storedLang, storedUser] = await Promise.all([
+        const [storedTheme, storedModel, storedMode, storedUser] = await Promise.all([
           AsyncStorage.getItem('engibot_theme'),
           AsyncStorage.getItem('engibot_selected_model'),
           AsyncStorage.getItem('engibot_mode'),
-          AsyncStorage.getItem('engibot_lang'),
           AsyncStorage.getItem('chat_user'),
         ]);
 
         if (storedTheme) setTheme(storedTheme);
         if (storedModel) setSelectedModel(storedModel);
         if (storedMode) setMode(storedMode);
-        if (storedLang) setLanguage(storedLang);
         if (storedUser) {
           const parsed = JSON.parse(storedUser);
           setUser(parsed);
@@ -396,11 +392,6 @@ export default function App() {
     setSelectedModel(modelId);
     await AsyncStorage.setItem('engibot_selected_model', modelId);
     setModelPickerVisible(false);
-  };
-
-  const handleSelectLanguage = async (langId) => {
-    setLanguage(langId);
-    await AsyncStorage.setItem('engibot_lang', langId);
   };
 
   // ==========================================
@@ -771,7 +762,7 @@ export default function App() {
       discipline: targetDiscipline.id,
       system_instruction: '',
       mode,
-      language,
+      language: 'en',
       model_provider: selectedModel,
       attachment_url: fileUrl,
       attachment_type: fileType,
@@ -938,13 +929,6 @@ export default function App() {
   };
 
   const currentModelConfig = MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
-  const prioritizedSuggestions = useMemo(() => {
-    const branchFirst = [
-      ...SUGGESTIONS.filter((s) => s.branch === activeDiscipline.id),
-      ...SUGGESTIONS.filter((s) => s.branch !== activeDiscipline.id),
-    ];
-    return branchFirst.slice(0, 4);
-  }, [activeDiscipline.id]);
 
   if (isInitializing) {
     return (
@@ -1159,35 +1143,6 @@ export default function App() {
                     ? platformConfig.custom_greeting
                     : `Running ${currentModelConfig.name} • ${mode.toUpperCase()} mode`}
                 </Text>
-
-                <View style={styles.suggestionGrid}>
-                  {prioritizedSuggestions.map((item) => (
-                    <TouchableOpacity
-                      key={item.id}
-                      style={[
-                        styles.suggestionCard,
-                        { backgroundColor: palette.surface, borderColor: palette.border },
-                      ]}
-                      onPress={() => {
-                        const matched = DISCIPLINES.find((d) => d.id === item.branch) || activeDiscipline;
-                        setActiveDiscipline(matched);
-                        handleSendMessage(item.prompt, matched);
-                      }}
-                    >
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <Text style={[styles.suggestionTitle, { color: palette.text }]} numberOfLines={1}>
-                          {item.title}
-                        </Text>
-                        <Text style={[styles.branchTag, { color: palette.accent, backgroundColor: palette.accentSoft }]}>
-                          {item.branch.toUpperCase()}
-                        </Text>
-                      </View>
-                      <Text style={[styles.suggestionDesc, { color: palette.textSecondary }]} numberOfLines={2}>
-                        {item.desc}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
               </View>
             }
             renderItem={({ item, index }) => {
@@ -1395,26 +1350,26 @@ export default function App() {
               >
                 <Ionicons name="stop" size={16} color="#ffffff" />
               </TouchableOpacity>
-            ) : inputMessage.trim() || selectedAttachment ? (
+            ) : (
               <TouchableOpacity
-                style={[styles.sendBtn, { backgroundColor: palette.primary }]}
+                style={[
+                  styles.sendBtn,
+                  {
+                    backgroundColor: (inputMessage.trim() || selectedAttachment) ? palette.primary : palette.surfaceAlt,
+                  },
+                ]}
                 onPress={() => handleSendMessage()}
-                disabled={isChatLoading || isUploading}
+                disabled={(!inputMessage.trim() && !selectedAttachment) || isChatLoading || isUploading}
               >
                 {isUploading ? (
                   <ActivityIndicator size="small" color={palette.primaryText} />
                 ) : (
-                  <Ionicons name="arrow-up" size={19} color={palette.primaryText} />
+                  <Ionicons
+                    name="arrow-up"
+                    size={19}
+                    color={(inputMessage.trim() || selectedAttachment) ? palette.primaryText : palette.textMuted}
+                  />
                 )}
-              </TouchableOpacity>
-            ) : (
-              <TouchableOpacity
-                style={[styles.langBadgeBtn, { backgroundColor: palette.surfaceAlt }]}
-                onPress={() => setDrawerVisible(true)}
-              >
-                <Text style={{ color: palette.textSecondary, fontSize: 11, fontWeight: '700' }}>
-                  {language.toUpperCase()}
-                </Text>
               </TouchableOpacity>
             )}
           </View>
@@ -1430,7 +1385,6 @@ export default function App() {
         user={user}
         activeDiscipline={activeDiscipline}
         mode={mode}
-        language={language}
         conversations={conversations}
         currentConversationId={currentConversationId}
         refreshing={refreshingDrawer}
@@ -1442,7 +1396,6 @@ export default function App() {
         onNewChat={handleNewChat}
         onSelectConversation={handleSelectConversation}
         onDeleteConversation={handleDeleteConversation}
-        onSelectLanguage={handleSelectLanguage}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
         onOpenWebApp={handleOpenWebVersion}
@@ -1590,11 +1543,6 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontSize: 21, fontWeight: '700', textAlign: 'center', marginBottom: 4 },
   emptySub: { fontSize: 13, textAlign: 'center', marginBottom: 18, lineHeight: 19 },
-  suggestionGrid: { width: '100%', gap: 10 },
-  suggestionCard: { padding: 14, borderRadius: 14, borderWidth: 1 },
-  suggestionTitle: { fontSize: 14, fontWeight: '700', flex: 1, marginRight: 8 },
-  branchTag: { fontSize: 10, fontWeight: '700', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8, overflow: 'hidden' },
-  suggestionDesc: { fontSize: 12, lineHeight: 17 },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end', marginVertical: 8 },
   userBubble: { maxWidth: '84%', paddingVertical: 10, paddingHorizontal: 15, borderRadius: 18 },
   userMsgText: { fontSize: 15, lineHeight: 22 },
@@ -1662,5 +1610,4 @@ const styles = StyleSheet.create({
   inputPlusBtn: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
   textInput: { flex: 1, fontSize: 15, paddingHorizontal: 8, paddingVertical: 6, maxHeight: 110 },
   sendBtn: { width: 34, height: 34, borderRadius: 17, justifyContent: 'center', alignItems: 'center', marginRight: 2 },
-  langBadgeBtn: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14, marginRight: 2 },
 });

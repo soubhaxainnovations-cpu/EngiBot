@@ -12,7 +12,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { LANGUAGES, getPalette } from '../constants/config';
+import { getPalette } from '../constants/config';
 
 export default function DrawerModal({
   visible,
@@ -22,7 +22,6 @@ export default function DrawerModal({
   user,
   activeDiscipline,
   mode,
-  language,
   conversations,
   currentConversationId,
   refreshing,
@@ -30,7 +29,6 @@ export default function DrawerModal({
   onNewChat,
   onSelectConversation,
   onDeleteConversation,
-  onSelectLanguage,
   onToggleTheme,
   onLogout,
   onOpenWebApp,
@@ -200,29 +198,6 @@ export default function DrawerModal({
             )}
           </ScrollView>
 
-          <View style={[styles.langSection, { borderTopColor: palette.border }]}>
-            <Text style={[styles.langLabel, { color: palette.textMuted }]}>RESPONSE LANGUAGE</Text>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
-              {LANGUAGES.map((l) => {
-                const selected = language === l.id;
-                return (
-                  <TouchableOpacity
-                    key={l.id}
-                    style={[
-                      styles.langChip,
-                      { backgroundColor: selected ? palette.primary : palette.surfaceAlt },
-                    ]}
-                    onPress={() => onSelectLanguage(l.id)}
-                  >
-                    <Text style={[styles.langChipText, { color: selected ? palette.primaryText : palette.textSecondary }]}>
-                      {l.short}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-
           <View style={[styles.bottomSection, { borderTopColor: palette.border }]}>
             <View style={styles.userRow}>
               <View style={[styles.avatar, { backgroundColor: palette.surfaceAlt }]}>
@@ -271,10 +246,6 @@ const styles = StyleSheet.create({
   chatMeta: { fontSize: 11, marginTop: 1 },
   deleteBtn: { padding: 6 },
   emptySessions: { paddingVertical: 20, paddingHorizontal: 16 },
-  langSection: { paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1 },
-  langLabel: { fontSize: 11, fontWeight: '700', marginBottom: 8 },
-  langChip: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 14 },
-  langChipText: { fontSize: 12, fontWeight: '700' },
   bottomSection: { borderTopWidth: 1, paddingHorizontal: 14, paddingVertical: 12 },
   userRow: { flexDirection: 'row', alignItems: 'center' },
   avatar: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
