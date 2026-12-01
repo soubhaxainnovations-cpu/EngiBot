@@ -293,5 +293,34 @@ class TestEngiBotSecurity(unittest.TestCase):
         self.assertNotIn("<think>", visible)
         self.assertNotIn("internal reasoning", visible)
 
+    def test_cross_device_handoff_links_and_hashing(self):
+        from types import SimpleNamespace
+
+        h1 = engibot_main.hash_handoff_code("sample_code_123")
+        h2 = engibot_main.hash_handoff_code("sample_code_123")
+        self.assertEqual(h1, h2)
+        self.assertEqual(len(h1), 64)
+        self.assertNotEqual(h1, engibot_main.hash_otp_code("sample_code_123"))
+
+        links = engibot_main._get_platform_links()
+        self.assertEqual(links["mobile_scheme"], "engibot")
+        self.assertEqual(links["android_package"], "com.engibot.app")
+        self.assertTrue(links["web_url"].startswith("https://"))
+
+        payload = engibot_main._build_auth_session_payload(
+            SimpleNamespace(
+                id=12,
+                username="mech_user",
+                name="Mech User",
+                email="mech@example.com",
+                discipline="mech",
+                role="student",
+                preferred_mode="learn",
+                preferred_language="en",
+            )
+        )
+        self.assertEqual(payload["id"], 12)
+        self.assertEqual(engibot_main.verify_session_token(payload["token"]), 12)
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,8 @@
 import { Platform } from 'react-native';
 
 export const DEFAULT_API_URL = 'https://engibot-n8e6.onrender.com';
+export const DEFAULT_WEB_URL = 'https://engibot.pages.dev';
+export const MOBILE_DEEP_LINK_SCHEME = 'engibot';
 export const LOCAL_WIFI_URL = 'http://192.168.1.35:8000';
 export const EMULATOR_API_URL = 'http://10.0.2.2:8000';
 export const LOCALHOST_API_URL = 'http://127.0.0.1:8000';

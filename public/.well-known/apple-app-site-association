@@ -1,0 +1,15 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": ["com.engibot.app"],
+        "components": [
+          { "/": "/open*" },
+          { "/": "/chat*" },
+          { "/": "/?handoff=*" }
+        ]
+      }
+    ]
+  }
+}

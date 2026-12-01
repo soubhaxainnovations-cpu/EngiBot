@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   RefreshControl,
   StatusBar as RNStatusBar,
@@ -20,13 +22,14 @@ import { Ionicons } from '@expo/vector-icons';
 
 import {
   DEFAULT_API_URL,
+  DEFAULT_WEB_URL,
   DISCIPLINES,
   MODEL_OPTIONS,
   SUGGESTIONS,
   getPalette,
   resolveAttachmentUrl,
 } from './src/constants/config';
-import { apiRequest, getAuthHeaders, streamChatViaXHR } from './src/utils/formatters';
+import { apiRequest, buildWebHandoffUrl, getAuthHeaders, parseDeepLinkUrl, streamChatViaXHR } from './src/utils/formatters';
 import { copyOrShareText } from './src/utils/share';
 import FormattedAIMessage from './src/components/FormattedAIMessage';
 import AuthScreen from './src/components/AuthScreen';
@@ -60,8 +63,13 @@ export default function App() {
   const [platformConfig, setPlatformConfig] = useState({
     maintenance_mode: false,
     custom_greeting: '',
+    web_url: DEFAULT_WEB_URL,
+    mobile_scheme: 'engibot',
+    mobile_download_url: '',
   });
   const [isServerOffline, setIsServerOffline] = useState(false);
+  const handledHandoffRef = useRef(new Set());
+  const pendingConvRef = useRef(null);
 
   // Auth states
   const [authMode, setAuthMode] = useState('otp');
@@ -188,6 +196,71 @@ export default function App() {
     };
   }, [apiUrl]);
 
+  // Handle incoming deep links (engibot://open?handoff=...&conv=... or https://engibot.pages.dev/...)
+  const handleIncomingDeepLink = async (rawUrl) => {
+    const parsed = parseDeepLinkUrl(rawUrl);
+    if (!parsed) return;
+
+    if (parsed.handoffCode && !handledHandoffRef.current.has(parsed.handoffCode)) {
+      handledHandoffRef.current.add(parsed.handoffCode);
+      try {
+        const data = await apiRequest(`${apiUrl}/api/auth/handoff/exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: parsed.handoffCode }),
+        }, 12000);
+        const targetConvId = data?.conversation_id ?? parsed.conversationId ?? null;
+        await completeLoginSession(data, { initialConversationId: targetConvId });
+        return;
+      } catch (err) {
+        Alert.alert('Handoff Link Failed', err.message || 'This transfer link has expired or was already used.');
+      }
+    }
+
+    if (parsed.conversationId != null) {
+      if (user) {
+        clearMobileStream();
+        activeStreamKeyRef.current = null;
+        setIsChatLoading(false);
+        setCurrentConversationId(parsed.conversationId);
+      } else {
+        pendingConvRef.current = parsed.conversationId;
+      }
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    Linking.getInitialURL()
+      .then((initialUrl) => {
+        if (active && initialUrl) handleIncomingDeepLink(initialUrl);
+      })
+      .catch(() => {});
+
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      if (url) handleIncomingDeepLink(url);
+    });
+    return () => {
+      active = false;
+      subscription?.remove?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiUrl, user?.id]);
+
+  // Auto-sync conversations & current session when returning from Web or background
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active' && user?.id && !isChatLoading) {
+        fetchConversationsList();
+        if (currentConversationId) {
+          loadConversationMessages(currentConversationId, { syncDiscipline: true });
+        }
+      }
+    });
+    return () => sub?.remove?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, currentConversationId, isChatLoading, apiUrl]);
+
   // OTP countdown timer
   useEffect(() => {
     if (countdown <= 0) return undefined;
@@ -264,11 +337,13 @@ export default function App() {
     }
   };
 
-  const completeLoginSession = async (userData) => {
+  const completeLoginSession = async (userData, { initialConversationId = null } = {}) => {
+    const nextConvId = initialConversationId ?? pendingConvRef.current ?? null;
+    pendingConvRef.current = null;
     await AsyncStorage.setItem('chat_user', JSON.stringify(userData));
     setMessages([]);
     setConversations([]);
-    setCurrentConversationId(null);
+    setCurrentConversationId(nextConvId);
     setSelectedAttachment(null);
     setAuthAlert(null);
     const nextMode = userData?.preferred_mode === 'work' ? 'work' : 'learn';
@@ -281,6 +356,36 @@ export default function App() {
     }
     setUser(userData);
     setIsServerOffline(false);
+  };
+
+  const handleOpenWebVersion = async () => {
+    const webBase = platformConfig?.web_url || DEFAULT_WEB_URL;
+    let targetUrl = buildWebHandoffUrl(webBase, {
+      conversationId: user ? currentConversationId : null,
+    });
+
+    if (user?.id && user?.token) {
+      try {
+        const handoff = await apiRequest(`${apiUrl}/api/auth/handoff/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+          body: JSON.stringify({
+            user_id: user.id,
+            conversation_id: currentConversationId,
+            target_platform: 'web',
+          }),
+        }, 8000);
+        if (handoff?.web_link) targetUrl = handoff.web_link;
+      } catch {
+        // Fallback to direct web URL (still carrying active conversation id if logged in)
+      }
+    }
+
+    try {
+      await Linking.openURL(targetUrl);
+    } catch {
+      Alert.alert('Unable to Open Browser', `Please visit ${webBase} in your browser.`);
+    }
   };
 
   const toggleTheme = async () => {
@@ -904,6 +1009,7 @@ export default function App() {
           onRegister={handleRegister}
           onForgotSendOtp={handleForgotSendOtp}
           onForgotReset={handleForgotReset}
+          onOpenWebApp={handleOpenWebVersion}
         />
       </>
     );
@@ -1351,6 +1457,7 @@ export default function App() {
         onSelectLanguage={handleSelectLanguage}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
+        onOpenWebApp={handleOpenWebVersion}
       />
 
       <ModelPickerModal

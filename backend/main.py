@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends, Header
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -302,6 +302,17 @@ class EmailOTP(Base):
     expires_at = Column(DateTime)
     is_used = Column(Integer, default=0)
 
+class HandoffToken(Base):
+    __tablename__ = "handoff_tokens"
+    id = Column(Integer, primary_key=True, index=True)
+    code_hash = Column(String(128), unique=True, index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    conversation_id = Column(Integer, nullable=True)
+    target_platform = Column(String(20), default="mobile")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
 def init_db():
     global engine, SessionLocal, SQLALCHEMY_DATABASE_URL, DB_STATUS
 
@@ -548,6 +559,21 @@ def verify_ownership(target_user_id: int, authorization: Optional[str] = None) -
             raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to access another user's private data.")
     return True
 
+def _build_auth_session_payload(user: User, token: Optional[str] = None) -> Dict[str, Any]:
+    """Build normalized authenticated session payload shared across login, OTP, and cross-device handoff."""
+    session_token = token or generate_session_token(user.id, user.username)
+    return {
+        "id": user.id,
+        "token": session_token,
+        "username": user.username,
+        "name": user.name or user.username,
+        "email": user.email,
+        "discipline": getattr(user, "discipline", "general") or "general",
+        "role": getattr(user, "role", "student") or "student",
+        "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn",
+        "preferred_language": getattr(user, "preferred_language", "en") or "en",
+    }
+
 # ==========================================
 # OTP Hashing & Rate Limiting Helpers
 # ==========================================
@@ -557,6 +583,24 @@ OTP_VERIFY_ATTEMPTS: Dict[str, List[float]] = {}
 def hash_otp_code(code: str) -> str:
     """Hash numeric OTP code using SHA-256 with server session secret."""
     return hashlib.sha256(f"{code.strip()}:{SESSION_SECRET}".encode("utf-8")).hexdigest()
+
+def hash_handoff_code(code: str) -> str:
+    """Hash one-time cross-device handoff code using SHA-256 with server session secret."""
+    return hashlib.sha256(f"handoff:{code.strip()}:{SESSION_SECRET}".encode("utf-8")).hexdigest()
+
+def _get_platform_links() -> Dict[str, Any]:
+    web_url = (os.getenv("WEB_APP_URL", "https://engibot.pages.dev") or "https://engibot.pages.dev").strip().rstrip("/")
+    mobile_download_url = (os.getenv("MOBILE_DOWNLOAD_URL", "") or "").strip()
+    fingerprints_raw = (os.getenv("ANDROID_SHA256_FINGERPRINTS", "") or "").strip()
+    fingerprints = [fp.strip() for fp in fingerprints_raw.split(",") if fp.strip()]
+    return {
+        "web_url": web_url,
+        "mobile_scheme": "engibot",
+        "android_package": "com.engibot.app",
+        "ios_bundle_id": "com.engibot.app",
+        "mobile_download_url": mobile_download_url,
+        "android_sha256_fingerprints": fingerprints,
+    }
 
 def verify_stored_otp(candidate_code: str, stored_val: str) -> bool:
     """Verify OTP code supporting both hashed storage and legacy plaintext with timing-safe comparison."""
@@ -676,6 +720,14 @@ app.mount("/api/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="api_uplo
 class UserLogin(BaseModel):
     username: str
     password: str
+
+class HandoffCreateRequest(BaseModel):
+    user_id: int
+    conversation_id: Optional[int] = None
+    target_platform: Optional[str] = "mobile"
+
+class HandoffExchangeRequest(BaseModel):
+    code: str
 
 class UserRegister(BaseModel):
     name: str
@@ -1124,17 +1176,7 @@ def register_verify_otp(req: RegisterVerifyOTPRequest, db: Session = Depends(get
     db.commit()
     db.refresh(new_user)
 
-    token = generate_session_token(new_user.id, new_user.username)
-    return {
-        "id": new_user.id,
-        "token": token,
-        "username": new_user.username,
-        "name": new_user.name,
-        "email": new_user.email,
-        "discipline": getattr(new_user, "discipline", "general") or "general",
-        "role": getattr(new_user, "role", "student") or "student",
-        "preferred_mode": getattr(new_user, "preferred_mode", "learn") or "learn"
-    }
+    return _build_auth_session_payload(new_user)
 
 @app.post("/api/login")
 def login(auth: UserLogin, db: Session = Depends(get_db)):
@@ -1151,17 +1193,7 @@ def login(auth: UserLogin, db: Session = Depends(get_db)):
         user.password = hash_password(auth.password.strip())
         db.commit()
 
-    token = generate_session_token(user.id, user.username)
-    return {
-        "id": user.id, 
-        "token": token,
-        "username": user.username, 
-        "name": user.name,
-        "email": user.email,
-        "discipline": getattr(user, "discipline", "general") or "general",
-        "role": getattr(user, "role", "student") or "student",
-        "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn"
-    }
+    return _build_auth_session_payload(user)
 
 @app.post("/api/auth/forgot-password/send-otp")
 def forgot_password_send_otp(req: ForgotPasswordSendRequest, db: Session = Depends(get_db)):
@@ -1382,17 +1414,95 @@ def verify_otp(request: OTPVerify, db: Session = Depends(get_db)):
     if getattr(user, "is_active", 1) == 0:
         raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator.")
 
-    token = generate_session_token(user.id, user.username)
+    return _build_auth_session_payload(user)
+
+
+@app.post("/api/auth/handoff/create")
+def create_cross_device_handoff(
+    req: HandoffCreateRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Create a 5-minute single-use code to seamlessly transfer an authenticated session and active chat between Web and Mobile."""
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Authentication token required for cross-device handoff.")
+    verify_ownership(req.user_id, authorization)
+
+    user = db.query(User).filter(User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if getattr(user, "is_active", 1) == 0:
+        raise HTTPException(status_code=403, detail="Account is suspended.")
+
+    safe_conv_id = None
+    if req.conversation_id is not None:
+        conv = db.query(Conversation).filter(
+            Conversation.id == req.conversation_id,
+            Conversation.user_id == req.user_id,
+        ).first()
+        if conv:
+            safe_conv_id = conv.id
+
+    now = datetime.utcnow()
+    # Best-effort cleanup of old expired handoff entries
+    db.query(HandoffToken).filter(HandoffToken.expires_at < (now - timedelta(hours=1))).delete(synchronize_session=False)
+
+    raw_code = secrets.token_urlsafe(24)
+    target_platform = "web" if (req.target_platform or "").strip().lower() == "web" else "mobile"
+    ttl_seconds = 300
+    token_row = HandoffToken(
+        code_hash=hash_handoff_code(raw_code),
+        user_id=user.id,
+        conversation_id=safe_conv_id,
+        target_platform=target_platform,
+        expires_at=now + timedelta(seconds=ttl_seconds),
+    )
+    db.add(token_row)
+    db.commit()
+
+    links = _get_platform_links()
+    conv_qs = f"&conv={safe_conv_id}" if safe_conv_id is not None else ""
+    mobile_deep_link = f"{links['mobile_scheme']}://open?handoff={quote(raw_code)}{conv_qs}"
+    web_direct_link = f"{links['web_url']}/?handoff={quote(raw_code)}{conv_qs}"
+    universal_qr_link = f"{links['web_url']}/?handoff={quote(raw_code)}{conv_qs}&prefer=app"
+
     return {
-        "id": user.id,
-        "token": token,
-        "username": user.username,
-        "name": user.name or user.username,
-        "email": user.email,
-        "discipline": getattr(user, "discipline", "general") or "general",
-        "role": getattr(user, "role", "student") or "student",
-        "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn"
+        "code": raw_code,
+        "expires_in_seconds": ttl_seconds,
+        "conversation_id": safe_conv_id,
+        "target_platform": target_platform,
+        "mobile_link": mobile_deep_link,
+        "web_link": web_direct_link,
+        "qr_link": universal_qr_link,
     }
+
+
+@app.post("/api/auth/handoff/exchange")
+def exchange_cross_device_handoff(req: HandoffExchangeRequest, db: Session = Depends(get_db)):
+    """Consume a single-use handoff code and return a fresh authenticated session + optional conversation_id."""
+    raw_code = (req.code or "").strip()
+    if len(raw_code) < 12:
+        raise HTTPException(status_code=400, detail="Invalid handoff code.")
+
+    code_hash = hash_handoff_code(raw_code)
+    now = datetime.utcnow()
+    row = db.query(HandoffToken).filter(HandoffToken.code_hash == code_hash).first()
+    if not row or row.used_at is not None or row.expires_at < now:
+        raise HTTPException(status_code=400, detail="Handoff link has expired or was already used.")
+
+    user = db.query(User).filter(User.id == row.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    if getattr(user, "is_active", 1) == 0:
+        raise HTTPException(status_code=403, detail="Account is suspended.")
+
+    row.used_at = now
+    db.commit()
+
+    payload = _build_auth_session_payload(user)
+    payload["conversation_id"] = row.conversation_id
+    payload["target_platform"] = row.target_platform
+    return payload
 
 def estimate_tokens(text: str) -> int:
     if not text:
@@ -2137,10 +2247,15 @@ class MessageFeedbackRequest(BaseModel):
 @app.get("/api/platform/config")
 def get_public_platform_config():
     cfg = globals().get("BOT_RUNTIME_CONFIG", {})
+    links = _get_platform_links()
     return {
         "maintenance_mode": bool(cfg.get("maintenance_mode", False)),
         "custom_greeting": cfg.get("custom_greeting", ""),
         "default_model": cfg.get("default_model", "auto"),
+        "web_url": links["web_url"],
+        "mobile_scheme": links["mobile_scheme"],
+        "android_package": links["android_package"],
+        "mobile_download_url": links["mobile_download_url"],
     }
 
 @app.post("/api/messages/{message_id}/feedback")
@@ -2750,6 +2865,41 @@ def root():
         "version": "1.0.0",
         "timestamp": datetime.utcnow().isoformat()
     }
+
+@app.get("/.well-known/assetlinks.json")
+def android_digital_asset_links():
+    links = _get_platform_links()
+    return JSONResponse(content=[
+        {
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {
+                "namespace": "android_app",
+                "package_name": links["android_package"],
+                "sha256_cert_fingerprints": links["android_sha256_fingerprints"],
+            },
+        }
+    ])
+
+
+@app.get("/.well-known/apple-app-site-association")
+def apple_app_site_association():
+    links = _get_platform_links()
+    return JSONResponse(content={
+        "applinks": {
+            "apps": [],
+            "details": [
+                {
+                    "appIDs": [links["ios_bundle_id"]],
+                    "components": [
+                        {"/": "/open*"},
+                        {"/": "/chat*"},
+                        {"/": "/?handoff=*"},
+                    ],
+                }
+            ],
+        }
+    })
+
 
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_policy():

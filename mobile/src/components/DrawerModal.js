@@ -34,6 +34,7 @@ export default function DrawerModal({
   onSelectLanguage,
   onToggleTheme,
   onLogout,
+  onOpenWebApp,
 }) {
   const { width: screenWidth } = useWindowDimensions();
   const palette = getPalette(isDark);
@@ -92,6 +93,24 @@ export default function DrawerModal({
               <Ionicons name="chevron-forward" size={14} color={palette.textMuted} />
             </TouchableOpacity>
           </View>
+
+          {onOpenWebApp && (
+            <View style={{ paddingHorizontal: 14, marginBottom: 10 }}>
+              <TouchableOpacity
+                style={[styles.quickBtn, { backgroundColor: palette.accentSoft }]}
+                onPress={() => {
+                  onClose();
+                  onOpenWebApp();
+                }}
+              >
+                <Ionicons name="globe-outline" size={18} color={palette.accent} />
+                <Text style={[styles.quickText, { color: palette.accent }]} numberOfLines={1}>
+                  Continue on Web Version
+                </Text>
+                <Ionicons name="open-outline" size={14} color={palette.accent} />
+              </TouchableOpacity>
+            </View>
+          )}
 
           <View style={{ paddingHorizontal: 14, marginBottom: 8 }}>
             <View style={[styles.searchBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>

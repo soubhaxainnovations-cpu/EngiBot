@@ -49,6 +49,7 @@ export default function AuthScreen({
   onRegister,
   onForgotSendOtp,
   onForgotReset,
+  onOpenWebApp,
 }) {
   const palette = getPalette(isDark);
   const [showPassword, setShowPassword] = useState(false);
@@ -420,6 +421,16 @@ export default function AuthScreen({
               </TouchableOpacity>
             </View>
           )}
+
+          {onOpenWebApp && (
+            <TouchableOpacity onPress={onOpenWebApp} style={styles.webBridgeBtn}>
+              <Ionicons name="globe-outline" size={15} color={palette.accent} />
+              <Text style={[styles.webBridgeText, { color: palette.accent }]}>
+                Prefer Desktop? Open EngiBot Web Version
+              </Text>
+              <Ionicons name="open-outline" size={13} color={palette.accent} />
+            </TouchableOpacity>
+          )}
         </ScrollView>
       </KeyboardAvoidingView>
     </View>
@@ -489,4 +500,13 @@ const styles = StyleSheet.create({
   branchChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 16 },
   chipBtn: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 16 },
   chipText: { fontSize: 12, fontWeight: '600' },
+  webBridgeBtn: {
+    marginTop: 22,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+  },
+  webBridgeText: { fontSize: 13, fontWeight: '600' },
 });

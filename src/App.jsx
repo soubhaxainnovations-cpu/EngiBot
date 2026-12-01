@@ -7,7 +7,8 @@ import {
   Paperclip, Mic, MicOff, Volume2, VolumeX, FileText, Image, Video, Download,
   BookOpen, Briefcase, Calculator, GraduationCap, FileCheck, Award,
   Shield, BarChart3, Users, Search, Power, Clock, TrendingUp, Lock,
-  SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle, Square
+  SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle, Square,
+  Smartphone, ExternalLink
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
@@ -209,6 +210,22 @@ function App() {
   const [currentConversationId, setCurrentConversationId] = useState(null)
   const [editingConvId, setEditingConvId] = useState(null)
   const [editingTitle, setEditingTitle] = useState('')
+  const pendingConvSelectRef = useRef(null)
+
+  // Web <-> Mobile Interlinking & Cross-Device QR Handoff State
+  const [showMobileModal, setShowMobileModal] = useState(false)
+  const [mobileQrMode, setMobileQrMode] = useState('universal')
+  const [copiedMobileLink, setCopiedMobileLink] = useState(false)
+  const [mobileHandoffState, setMobileHandoffState] = useState({
+    loading: false,
+    code: '',
+    mobileLink: 'engibot://open',
+    webLink: 'https://engibot.pages.dev/',
+    qrLink: 'https://engibot.pages.dev/',
+    conversationId: null,
+    error: '',
+  })
+  const [appLaunchPrompt, setAppLaunchPrompt] = useState(null)
 
   // Branch & Mode Registration State
   const [registerBranch, setRegisterBranch] = useState('cse')
@@ -440,7 +457,105 @@ function App() {
     return () => clearInterval(timer);
   }, [adminCountdown]);
 
-  // Fetch public platform config and verify persisted admin session on mount
+  const exchangeWebHandoffCode = async (code, explicitConvId = null) => {
+    if (!code) return;
+    setIsAuthenticating(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/handoff/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Cross-device handoff link expired or already used.');
+      }
+      const targetConvId = data.conversation_id ?? explicitConvId ?? null;
+      if (targetConvId != null) {
+        pendingConvSelectRef.current = targetConvId;
+      }
+      applyAuthenticatedSession(data);
+      setAppLaunchPrompt(null);
+      if (typeof window !== 'undefined' && window.history?.replaceState) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } catch (err) {
+      setAppLaunchPrompt(null);
+      setAuthAlert({ type: 'error', text: err.message || 'Could not complete device transfer.' });
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
+
+  const openMobileHandoffModal = async () => {
+    const scheme = platformConfig?.mobile_scheme || 'engibot';
+    const webRoot = (platformConfig?.web_url || (typeof window !== 'undefined' ? window.location.origin : 'https://engibot.pages.dev')).replace(/\/+$/, '');
+    const convQuery = currentConversationId ? `?conv=${encodeURIComponent(currentConversationId)}` : '';
+    const fallbackSchemeLink = `${scheme}://open${convQuery}`;
+    const fallbackWebLink = `${webRoot}/${convQuery}`;
+
+    setCopiedMobileLink(false);
+    setShowMobileModal(true);
+
+    if (!user?.id || !user?.token) {
+      setMobileHandoffState({
+        loading: false,
+        code: '',
+        mobileLink: fallbackSchemeLink,
+        webLink: fallbackWebLink,
+        qrLink: fallbackWebLink,
+        conversationId: null,
+        error: '',
+      });
+      return;
+    }
+
+    setMobileHandoffState(prev => ({
+      ...prev,
+      loading: true,
+      error: '',
+      mobileLink: fallbackSchemeLink,
+      qrLink: fallbackWebLink,
+      conversationId: currentConversationId,
+    }));
+
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/handoff/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          user_id: user.id,
+          conversation_id: currentConversationId,
+          target_platform: 'mobile',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Could not generate transfer code.');
+      }
+      setMobileHandoffState({
+        loading: false,
+        code: data.code || '',
+        mobileLink: data.mobile_link || fallbackSchemeLink,
+        webLink: data.web_link || fallbackWebLink,
+        qrLink: data.qr_link || data.web_link || fallbackWebLink,
+        conversationId: data.conversation_id ?? currentConversationId,
+        error: '',
+      });
+    } catch (err) {
+      setMobileHandoffState({
+        loading: false,
+        code: '',
+        mobileLink: fallbackSchemeLink,
+        webLink: fallbackWebLink,
+        qrLink: fallbackWebLink,
+        conversationId: currentConversationId,
+        error: err.message || 'Sign in again to generate a 1-tap session QR.',
+      });
+    }
+  };
+
+  // Fetch public platform config, check incoming handoff URL params, and verify persisted admin session on mount
   useEffect(() => {
     fetch(`${API_BASE}/api/platform/config`)
       .then(res => (res.ok ? res.json() : null))
@@ -450,6 +565,33 @@ function App() {
       .catch(() => {});
     if (adminToken) {
       verifyAdminSession(adminToken);
+    }
+
+    if (typeof window !== 'undefined' && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const handoff = (params.get('handoff') || '').trim();
+      const rawConv = (params.get('conv') || '').trim();
+      const convNum = /^\d+$/.test(rawConv) ? Number.parseInt(rawConv, 10) : null;
+      const prefer = (params.get('prefer') || '').trim().toLowerCase();
+
+      if (handoff) {
+        if (prefer === 'app') {
+          const scheme = 'engibot';
+          const convQs = convNum != null ? `&conv=${convNum}` : '';
+          setAppLaunchPrompt({
+            handoffCode: handoff,
+            convId: convNum,
+            appLink: `${scheme}://open?handoff=${encodeURIComponent(handoff)}${convQs}`,
+          });
+        } else {
+          exchangeWebHandoffCode(handoff, convNum);
+        }
+      } else if (convNum != null) {
+        pendingConvSelectRef.current = convNum;
+        if (window.history?.replaceState) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1136,7 +1278,15 @@ function App() {
       if (res.ok) {
         const data = await res.json();
         setConversations(data);
-        if (autoSelectFirst && data.length > 0 && !currentConversationId) {
+        if (pendingConvSelectRef.current != null) {
+          const requestedId = pendingConvSelectRef.current;
+          pendingConvSelectRef.current = null;
+          const target = data.find(c => c.id === requestedId) || {
+            id: requestedId,
+            discipline: user?.discipline || activeDiscipline.id,
+          };
+          handleSelectConversation(target);
+        } else if (autoSelectFirst && data.length > 0 && !currentConversationId) {
           handleSelectConversation(data[0]);
         }
       }
@@ -1151,6 +1301,23 @@ function App() {
       fetchUserProfile(user.id);
     }
   }, [user]);
+
+  // Live cross-device sync: refresh conversation history when switching back from Mobile
+  useEffect(() => {
+    if (!user) return undefined;
+    const handleTabReturn = () => {
+      if (document.visibilityState === 'visible' && !isLoading) {
+        fetchConversations(false);
+      }
+    };
+    window.addEventListener('focus', handleTabReturn);
+    document.addEventListener('visibilitychange', handleTabReturn);
+    return () => {
+      window.removeEventListener('focus', handleTabReturn);
+      document.removeEventListener('visibilitychange', handleTabReturn);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, isLoading]);
 
   const handleRunCalculator = async (type = calcTab) => {
     setCalcLoading(true);
@@ -4482,6 +4649,179 @@ function App() {
   };
 
   // If user is not logged in, render the Auth View
+  const renderMobileBridgeModal = () => {
+    const qrValue =
+      mobileQrMode === 'scheme'
+        ? mobileHandoffState.mobileLink
+        : (mobileHandoffState.qrLink || mobileHandoffState.webLink);
+
+    return (
+      <>
+        {appLaunchPrompt && (
+          <div className="modal-overlay" style={{ zIndex: 1200 }}>
+            <div className="modal-content medium-dialog mobile-bridge-dialog" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="modal-close"
+                onClick={() => {
+                  setAppLaunchPrompt(null);
+                  if (typeof window !== 'undefined' && window.history?.replaceState) {
+                    window.history.replaceState({}, document.title, window.location.pathname);
+                  }
+                }}
+                title="Close"
+              >
+                <X size={20} />
+              </button>
+              <div className="mobile-bridge-header">
+                <div className="mobile-bridge-icon">
+                  <Smartphone size={22} />
+                </div>
+                <div>
+                  <h3>Continue in EngiBot Mobile</h3>
+                  <p>Open your synced session in the Android/iOS app or continue right here in Mobile Web.</p>
+                </div>
+              </div>
+              <div className="mobile-launch-actions">
+                <a href={appLaunchPrompt.appLink} className="mobile-primary-cta">
+                  <Smartphone size={16} />
+                  <span>Open EngiBot Mobile App</span>
+                  <ExternalLink size={14} />
+                </a>
+                <button
+                  type="button"
+                  className="mobile-secondary-cta"
+                  onClick={() => exchangeWebHandoffCode(appLaunchPrompt.handoffCode, appLaunchPrompt.convId)}
+                >
+                  <Globe size={16} />
+                  <span>Sign In &amp; Continue on Web Browser</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {showMobileModal && (
+          <div className="modal-overlay" onClick={() => setShowMobileModal(false)}>
+            <div className="modal-content medium-dialog mobile-bridge-dialog" onClick={(e) => e.stopPropagation()}>
+              <button type="button" className="modal-close" onClick={() => setShowMobileModal(false)} title="Close">
+                <X size={20} />
+              </button>
+              <div className="mobile-bridge-header">
+                <div className="mobile-bridge-icon">
+                  <Smartphone size={22} />
+                </div>
+                <div>
+                  <h3>EngiBot Web &harr; Mobile Link</h3>
+                  <p>
+                    {user
+                      ? 'Scan from your phone to open this exact signed-in account and chat on Mobile.'
+                      : 'Open EngiBot on Android or iOS with live account, branch, and chat history sync.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="mobile-sync-status">
+                <CheckCircle2 size={14} />
+                <span>Live Cloud Sync Active &bull; Backend: engibot-n8e6.onrender.com</span>
+              </div>
+
+              <div className="mobile-qr-mode-tabs">
+                <button
+                  type="button"
+                  className={mobileQrMode === 'universal' ? 'active' : ''}
+                  onClick={() => setMobileQrMode('universal')}
+                >
+                  <QrCode size={14} />
+                  <span>Phone Camera QR (Recommended)</span>
+                </button>
+                <button
+                  type="button"
+                  className={mobileQrMode === 'scheme' ? 'active' : ''}
+                  onClick={() => setMobileQrMode('scheme')}
+                >
+                  <Smartphone size={14} />
+                  <span>App Deep Link (engibot://)</span>
+                </button>
+              </div>
+
+              <div className="mobile-qr-stage">
+                {mobileHandoffState.loading ? (
+                  <div className="mobile-qr-loading">
+                    <RefreshCw size={22} className="spinner" />
+                    <span>Generating 5-min one-time transfer link...</span>
+                  </div>
+                ) : (
+                  <div className="mobile-qr-card">
+                    <QRCodeSVG value={qrValue || 'https://engibot.pages.dev/'} size={184} level="M" />
+                  </div>
+                )}
+                {mobileHandoffState.error && (
+                  <p className="mobile-bridge-warn">{mobileHandoffState.error}</p>
+                )}
+                <p className="mobile-qr-caption">
+                  {user && mobileHandoffState.code
+                    ? (mobileHandoffState.conversationId
+                        ? `Single-use 5-minute QR transfer includes Session #${mobileHandoffState.conversationId}.`
+                        : 'Single-use 5-minute QR logs your phone straight into your account.')
+                    : `Scheme: ${platformConfig?.mobile_scheme || 'engibot'}://open • Package: ${platformConfig?.android_package || 'com.engibot.app'}`}
+                </p>
+              </div>
+
+              <div className="mobile-bridge-actions">
+                <a href={mobileHandoffState.mobileLink} className="mobile-primary-cta">
+                  <Smartphone size={15} />
+                  <span>Open in EngiBot App</span>
+                </a>
+                <button
+                  type="button"
+                  className="mobile-secondary-cta"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(qrValue);
+                      setCopiedMobileLink(true);
+                      setTimeout(() => setCopiedMobileLink(false), 2000);
+                    } catch {
+                      setCopiedMobileLink(false);
+                    }
+                  }}
+                >
+                  {copiedMobileLink ? <Check size={15} /> : <Copy size={15} />}
+                  <span>{copiedMobileLink ? 'Copied!' : 'Copy Link'}</span>
+                </button>
+                {user && (
+                  <button
+                    type="button"
+                    className="mobile-secondary-cta"
+                    onClick={openMobileHandoffModal}
+                    disabled={mobileHandoffState.loading}
+                    title="Generate a fresh transfer QR code"
+                  >
+                    <RefreshCw size={15} className={mobileHandoffState.loading ? 'spinner' : ''} />
+                    <span>New QR</span>
+                  </button>
+                )}
+              </div>
+
+              {platformConfig?.mobile_download_url && (
+                <a
+                  href={platformConfig.mobile_download_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mobile-apk-link"
+                >
+                  <Download size={14} />
+                  <span>Download Android App Build (com.engibot.app)</span>
+                  <ExternalLink size={13} />
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </>
+    );
+  };
+
   if (!user) {
     return (
       <div className="app-container auth-container" style={getBackgroundStyle(DISCIPLINES[0].bgUrl)}>
@@ -5242,9 +5582,22 @@ function App() {
               </p>
             )}
           </div>
+
+          <div style={{ marginTop: '0.85rem', textAlign: 'center' }}>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={openMobileHandoffModal}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem' }}
+            >
+              <Smartphone size={14} />
+              <span>Open Mobile App / Phone Link</span>
+            </button>
+          </div>
         </div>
 
-        {/* Admin Modal */}
+        {/* Mobile Bridge & Admin Modal */}
+        {renderMobileBridgeModal()}
         {renderAdminModal()}
       </div>
     )
@@ -5520,6 +5873,17 @@ function App() {
             >
               {autoSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
               <span>Voice: {autoSpeak ? 'On' : 'Off'}</span>
+            </button>
+
+            {/* Cross-Device Web <-> Mobile Handoff */}
+            <button
+              type="button"
+              className="header-tool-btn mobile-link-btn"
+              onClick={openMobileHandoffModal}
+              title="Open or sync current session in EngiBot Mobile App"
+            >
+              <Smartphone size={14} />
+              <span>Mobile App</span>
             </button>
 
             {/* New Chat Button */}
@@ -6715,7 +7079,8 @@ function App() {
         </div>
       )}
 
-      {/* Administrator Control Center Modal */}
+      {/* Web <-> Mobile Handoff Modal & Administrator Control Center Modal */}
+      {renderMobileBridgeModal()}
       {renderAdminModal()}
     </div>
   )

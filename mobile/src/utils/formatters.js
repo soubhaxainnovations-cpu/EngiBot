@@ -293,3 +293,60 @@ export function formatLatexToUnicode(input) {
   out = out.replace(/[{}]/g, '');
   return out.replace(/\s{2,}/g, ' ').trim();
 }
+
+export function parseDeepLinkUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return null;
+
+  const qIndex = clean.indexOf('?');
+  const basePart = qIndex === -1 ? clean : clean.slice(0, qIndex);
+  const queryPart = qIndex === -1 ? '' : clean.slice(qIndex + 1).split('#')[0];
+
+  const params = {};
+  if (queryPart) {
+    for (const pair of queryPart.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const rawKey = eq === -1 ? pair : pair.slice(0, eq);
+      const rawVal = eq === -1 ? '' : pair.slice(eq + 1);
+      try {
+        const key = decodeURIComponent(rawKey).trim();
+        const val = decodeURIComponent(rawVal).trim();
+        if (key) params[key] = val;
+      } catch {
+        // Skip malformed percent sequences cleanly
+      }
+    }
+  }
+
+  let conversationId = null;
+  if (params.conv && /^\d+$/.test(params.conv)) {
+    conversationId = Number.parseInt(params.conv, 10);
+  }
+  const chatPathMatch = basePart.match(/\/chat\/(\d+)(?:\/|$)/i);
+  if (conversationId == null && chatPathMatch) {
+    conversationId = Number.parseInt(chatPathMatch[1], 10);
+  }
+
+  const handoffCode = params.handoff || '';
+  if (!handoffCode && conversationId == null && !/^engibot:\/\//i.test(clean)) {
+    return null;
+  }
+
+  const isChatAction = Boolean(chatPathMatch) || /\/open/i.test(basePart) || Boolean(handoffCode);
+  return {
+    action: chatPathMatch ? 'chat' : (isChatAction ? 'open' : 'launch'),
+    handoffCode,
+    conversationId,
+  };
+}
+
+export function buildWebHandoffUrl(baseUrl, { handoffCode = '', conversationId = null } = {}) {
+  const root = String(baseUrl || 'https://engibot.pages.dev').trim().replace(/\/+$/, '');
+  const query = [];
+  if (handoffCode) query.push(`handoff=${encodeURIComponent(String(handoffCode).trim())}`);
+  if (conversationId != null && Number.isFinite(Number(conversationId))) {
+    query.push(`conv=${encodeURIComponent(String(conversationId))}`);
+  }
+  return query.length > 0 ? `${root}/?${query.join('&')}` : `${root}/`;
+}

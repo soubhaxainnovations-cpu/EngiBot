@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildWebHandoffUrl,
   formatLatexToUnicode,
   getAuthHeaders,
+  parseDeepLinkUrl,
   parseIntArray,
   parseNumberField,
   streamChatViaXHR,
@@ -124,4 +126,25 @@ test('streamChatViaXHR parses split SSE chunks incrementally and signals 404 fal
   } finally {
     globalThis.XMLHttpRequest = OriginalXHR;
   }
+});
+
+test('parseDeepLinkUrl and buildWebHandoffUrl support Web <-> Mobile handoff URLs', () => {
+  assert.deepEqual(
+    parseDeepLinkUrl('engibot://open?handoff=abc_123&conv=42'),
+    { action: 'open', handoffCode: 'abc_123', conversationId: 42 }
+  );
+  assert.deepEqual(
+    parseDeepLinkUrl('https://engibot.pages.dev/chat/99'),
+    { action: 'chat', handoffCode: '', conversationId: 99 }
+  );
+  assert.equal(parseDeepLinkUrl('exp://192.168.1.35:8081'), null);
+
+  assert.equal(
+    buildWebHandoffUrl('https://engibot.pages.dev/', { handoffCode: 'tok123', conversationId: 42 }),
+    'https://engibot.pages.dev/?handoff=tok123&conv=42'
+  );
+  assert.equal(
+    buildWebHandoffUrl('https://engibot.pages.dev'),
+    'https://engibot.pages.dev/'
+  );
 });
