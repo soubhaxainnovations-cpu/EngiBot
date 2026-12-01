@@ -73,6 +73,7 @@ export default function AuthScreen({
         style={{ flex: 1 }}
       >
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+          <View style={[styles.authCard, { backgroundColor: palette.surface, borderColor: palette.border }]}>
           <View style={styles.brandBox}>
             <View style={[styles.brandLogoPill, { backgroundColor: '#fafafa', borderColor: palette.border }]}>
               <Image source={require('../../assets/auth-logo.png')} style={styles.brandBannerImg} resizeMode="contain" />
@@ -499,6 +500,7 @@ export default function AuthScreen({
               <Ionicons name="open-outline" size={13} color={palette.accent} />
             </TouchableOpacity>
           )}
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </View>
@@ -507,7 +509,17 @@ export default function AuthScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  scrollContent: { padding: 24, justifyContent: 'center', minHeight: '100%' },
+  scrollContent: { padding: 18, justifyContent: 'center', minHeight: '100%' },
+  authCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 20,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
+    elevation: 3,
+  },
   brandBox: { alignItems: 'center', marginBottom: 22 },
   brandLogoPill: {
     paddingHorizontal: 18,

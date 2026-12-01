@@ -51,7 +51,7 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [isInitializing, setIsInitializing] = useState(true);
 
-  const [theme, setTheme] = useState('dark');
+  const [theme, setTheme] = useState('light');
   const isDark = theme === 'dark';
   const palette = useMemo(() => getPalette(isDark), [isDark]);
 
@@ -991,7 +991,7 @@ export default function App() {
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
       {/* Top Navigation Bar */}
-      <View style={[styles.header, { borderBottomColor: palette.border, backgroundColor: palette.bg }]}>
+      <View style={[styles.header, { borderBottomColor: palette.border, backgroundColor: palette.surface }]}>
         <TouchableOpacity
           style={styles.headerIconBtn}
           onPress={() => {
@@ -1004,7 +1004,7 @@ export default function App() {
         </TouchableOpacity>
 
         <TouchableOpacity
-          style={[styles.modelPill, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          style={[styles.modelPill, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}
           onPress={() => setModelPickerVisible(true)}
         >
           <Ionicons name={currentModelConfig.icon} size={14} color={currentModelConfig.color} />
@@ -1015,13 +1015,16 @@ export default function App() {
         <View
           style={[
             styles.modePill,
-            { backgroundColor: mode === 'learn' ? palette.accentSoft : palette.successSoft },
+            {
+              backgroundColor: mode === 'learn' ? palette.accentSoft : palette.workBg,
+              borderColor: mode === 'learn' ? palette.accentBorder : palette.workBorder,
+            },
           ]}
         >
-          <Text style={[styles.modePillText, { color: mode === 'learn' ? palette.accent : palette.success }]}>
+          <Text style={[styles.modePillText, { color: mode === 'learn' ? palette.accent : palette.workText }]}>
             {mode === 'learn' ? '🎓 Learn' : '💼 Work'}
           </Text>
-          <Ionicons name="shield-checkmark" size={12} color={mode === 'learn' ? palette.accent : palette.success} />
+          <Ionicons name="shield-checkmark" size={12} color={mode === 'learn' ? palette.accent : palette.workText} />
         </View>
 
         <TouchableOpacity style={styles.headerIconBtn} onPress={handleNewChat} accessibilityLabel="New chat">
@@ -1134,14 +1137,14 @@ export default function App() {
             }
             ListEmptyComponent={
               <View style={styles.emptyWrap}>
-                <View style={[styles.emptyCircle, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                <View style={[styles.emptyCircle, { backgroundColor: palette.accentSoft, borderColor: palette.accentBorder }]}>
                   <Ionicons name={activeDiscipline.icon} size={30} color={activeDiscipline.color || palette.accent} />
                 </View>
                 <Text style={[styles.emptyTitle, { color: palette.text }]}>{activeDiscipline.name}</Text>
                 <Text style={[styles.emptySub, { color: palette.textSecondary }]}>
                   {platformConfig?.custom_greeting?.trim()
                     ? platformConfig.custom_greeting
-                    : `Running ${currentModelConfig.name} • ${mode.toUpperCase()} mode`}
+                    : `Running ${currentModelConfig.name} • ${mode === 'work' ? 'Work Mode' : 'Learn Mode'}`}
                 </Text>
               </View>
             }
@@ -1152,7 +1155,7 @@ export default function App() {
               if (isUser) {
                 return (
                   <View style={styles.userRow}>
-                    <View style={[styles.userBubble, { backgroundColor: isDark ? '#2e2e36' : '#e2e8f0' }]}>
+                    <View style={[styles.userBubble, { backgroundColor: palette.userBubble }]}>
                       {item.attachment_url && item.attachment_type === 'image' && (
                         <TouchableOpacity
                           onPress={() => setPreviewImage({ uri: fileUri, fileName: item.file_name })}
@@ -1162,13 +1165,13 @@ export default function App() {
                       )}
                       {item.attachment_url && item.attachment_type !== 'image' && (
                         <View style={styles.fileBadge}>
-                          <Ionicons name="document-text" size={16} color={palette.textSecondary} />
-                          <Text style={[styles.fileBadgeText, { color: palette.text }]} numberOfLines={1}>
+                          <Ionicons name="document-text" size={16} color={palette.userBubbleText} />
+                          <Text style={[styles.fileBadgeText, { color: palette.userBubbleText }]} numberOfLines={1}>
                             {item.file_name || 'Attached file'}
                           </Text>
                         </View>
                       )}
-                      <Text selectable style={[styles.userMsgText, { color: palette.text }]}>
+                      <Text selectable style={[styles.userMsgText, { color: palette.userBubbleText }]}>
                         {item.content}
                       </Text>
                     </View>
@@ -1187,18 +1190,37 @@ export default function App() {
                 <View
                   style={[
                     styles.aiRow,
-                    item.isError && {
-                      backgroundColor: palette.dangerSoft,
-                      padding: 12,
-                      borderRadius: 14,
-                      borderWidth: 1,
-                      borderColor: palette.danger,
-                    },
+                    item.isError
+                      ? {
+                          backgroundColor: palette.dangerSoft,
+                          padding: 12,
+                          borderRadius: 14,
+                          borderWidth: 1,
+                          borderColor: palette.danger,
+                        }
+                      : [
+                          styles.aiCard,
+                          {
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                          },
+                        ],
                   ]}
                 >
                   <View style={styles.aiHeader}>
-                    <View style={[styles.aiAvatar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
-                      <Ionicons name={item.isError ? 'alert-circle' : 'sparkles'} size={13} color={item.isError ? palette.danger : palette.accent} />
+                    <View
+                      style={[
+                        styles.aiAvatar,
+                        item.isError
+                          ? { backgroundColor: palette.surface, borderColor: palette.danger }
+                          : { backgroundColor: palette.primary, borderColor: palette.primary },
+                      ]}
+                    >
+                      <Ionicons
+                        name={item.isError ? 'alert-circle' : 'sparkles'}
+                        size={13}
+                        color={item.isError ? palette.danger : '#ffffff'}
+                      />
                     </View>
                     <Text style={[styles.aiSender, { color: palette.textSecondary }]}>
                       EngiBot{modelLabel ? ` • ${modelLabel}` : ''}
@@ -1492,7 +1514,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   modelPillTitle: { fontSize: 13.5, fontWeight: '700' },
-  modePill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 14 },
+  modePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
   modePillText: { fontSize: 11.5, fontWeight: '700' },
   subHeaderBar: {
     flexDirection: 'row',
@@ -1544,12 +1574,13 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 21, fontWeight: '700', textAlign: 'center', marginBottom: 4 },
   emptySub: { fontSize: 13, textAlign: 'center', marginBottom: 18, lineHeight: 19 },
   userRow: { flexDirection: 'row', justifyContent: 'flex-end', marginVertical: 8 },
-  userBubble: { maxWidth: '84%', paddingVertical: 10, paddingHorizontal: 15, borderRadius: 18 },
+  userBubble: { maxWidth: '84%', paddingVertical: 10, paddingHorizontal: 15, borderRadius: 16, borderTopRightRadius: 4 },
   userMsgText: { fontSize: 15, lineHeight: 22 },
   attachedImg: { width: 220, height: 150, borderRadius: 12, marginBottom: 8 },
   fileBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
   fileBadgeText: { fontSize: 13, fontWeight: '600' },
-  aiRow: { marginVertical: 10, alignItems: 'flex-start' },
+  aiRow: { marginVertical: 8, alignItems: 'flex-start' },
+  aiCard: { borderWidth: 1, borderRadius: 16, borderTopLeftRadius: 4, padding: 14 },
   aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
   aiAvatar: { width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   aiSender: { fontSize: 12, fontWeight: '600' },

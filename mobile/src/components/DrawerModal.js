@@ -57,18 +57,20 @@ export default function DrawerModal({
             styles.panel,
             {
               width: Math.min(screenWidth * 0.82, 330),
-              backgroundColor: isDark ? '#17171b' : '#ffffff',
+              backgroundColor: palette.surface,
+              borderRightWidth: 1,
+              borderRightColor: palette.border,
               paddingTop: Platform.OS === 'ios' ? Math.max(topInset, 44) : topInset + 8,
             },
           ]}
         >
           <View style={styles.topRow}>
             <TouchableOpacity
-              style={[styles.newChatBtn, { backgroundColor: palette.surfaceAlt }]}
+              style={[styles.newChatBtn, { backgroundColor: palette.primary }]}
               onPress={onNewChat}
             >
-              <Ionicons name="add-circle-outline" size={20} color={palette.text} />
-              <Text style={[styles.newChatText, { color: palette.text }]}>New chat</Text>
+              <Ionicons name="add-circle-outline" size={20} color={palette.primaryText} />
+              <Text style={[styles.newChatText, { color: palette.primaryText }]}>New chat</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={onClose} style={styles.iconBtn} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Ionicons name="close" size={24} color={palette.textSecondary} />
