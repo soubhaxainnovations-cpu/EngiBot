@@ -1380,28 +1380,6 @@ function App() {
     setShowImageModal(false);
   };
 
-  const handleEscalateDoubt = async (msgContent) => {
-    if (!user) return;
-    try {
-      const res = await fetch(`${API_BASE}/api/escalate-doubt`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_id: user.id,
-          conversation_id: currentConversationId,
-          discipline: activeDiscipline.id,
-          question_summary: (msgContent || input || "Engineering doubt requiring faculty escalation").slice(0, 500)
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        alert(`Doubt escalated successfully!\nTicket: ${data.ticket_id}\n${data.message}`);
-      }
-    } catch (e) {
-      alert(`Failed to escalate doubt: ${e.message}`);
-    }
-  };
-
   // Start a fresh chat
   const handleNewChat = (discipline = activeDiscipline) => {
     clearStreamTimers();
@@ -5764,16 +5742,6 @@ function App() {
                           </button>
                         </>
                       )}
-
-                      <button
-                        type="button"
-                        className="speak-action-btn"
-                        onClick={() => handleEscalateDoubt(msg.content)}
-                        title="Escalate this doubt to Faculty / Senior Mentor queue"
-                      >
-                        <ShieldCheck size={13} />
-                        <span>Escalate Doubt</span>
-                      </button>
 
                       {(msg.model_used || msg.model) && (
                         <span className="msg-model-tag" title={`Generated via ${msg.model_used || msg.model}`}>

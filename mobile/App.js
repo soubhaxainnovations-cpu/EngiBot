@@ -847,25 +847,6 @@ export default function App() {
     }
   };
 
-  const handleEscalateDoubt = async (msgContent) => {
-    if (!user?.id) return;
-    try {
-      const data = await apiRequest(`${apiUrl}/api/escalate-doubt`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
-        body: JSON.stringify({
-          user_id: user.id,
-          conversation_id: currentConversationId,
-          discipline: activeDiscipline.id,
-          question_summary: (msgContent || inputMessage || 'Engineering doubt requiring mentor review').slice(0, 500),
-        }),
-      }, 15000);
-      Alert.alert('Doubt Escalated', `Ticket: ${data.ticket_id}\n${data.message || 'Queued for mentor review.'}`);
-    } catch (err) {
-      Alert.alert('Escalation Failed', err.message);
-    }
-  };
-
   const currentModelConfig = MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
   const prioritizedSuggestions = useMemo(() => {
     const branchFirst = [
@@ -1241,13 +1222,6 @@ export default function App() {
                           size={16}
                           color={item.feedback === -1 ? palette.danger : palette.textSecondary}
                         />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.aiActionBtn}
-                        onPress={() => handleEscalateDoubt(item.content)}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                      >
-                        <Ionicons name="shield-checkmark-outline" size={16} color={palette.textSecondary} />
                       </TouchableOpacity>
                       {Boolean(previousUserMsg) && (
                         <TouchableOpacity
