@@ -1,0 +1,65 @@
+# EngiBot Custom Model Training & Evaluation Guide
+
+This directory contains everything needed to train a **custom, ChatGPT-quality engineering model** (`engibot-model`) and run it locally via Ollama or deploy it alongside EngiBot.
+
+## 1. Build the Curated Dataset
+Generates `backend/training/data/engibot_train.jsonl` and `engibot_eval.jsonl` using the exact `build_system_prompt()` format used at runtime:
+
+```cmd
+backend\.venv\Scripts\python.exe backend\training\build_dataset.py
+```
+
+### Optional: Expand Dataset Using Teacher Distillation
+Generate additional validated Q&A examples across all 6 branches using your Groq or OpenRouter key in `backend/.env`:
+
+```cmd
+backend\.venv\Scripts\python.exe backend\training\generate_synthetic_dataset.py --provider groq --per-topic 2
+backend\.venv\Scripts\python.exe backend\training\build_dataset.py
+```
+
+### Optional: Include Exported Chat Logs
+Export conversations from the Admin Portal (`/api/admin/export/conversations`) and merge validated pairs:
+
+```cmd
+backend\.venv\Scripts\python.exe backend\training\build_dataset.py --from-export conversations.json
+```
+
+## 2. Fine-Tune with QLoRA (GPU / Google Colab)
+On a CUDA GPU environment (e.g., Google Colab T4 16GB or local NVIDIA GPU):
+
+```bash
+pip install -r backend/training/requirements-train.txt
+# Optional for fastest training + automatic GGUF quantization:
+pip install unsloth
+
+python backend/training/train_engibot.py \
+  --base-model Qwen/Qwen2.5-3B-Instruct \
+  --epochs 3 \
+  --export-gguf
+```
+
+This writes `backend/models/custom-model.gguf`.
+
+## 3. Import into Ollama
+1. Install Ollama from https://ollama.com/download and start `ollama serve`.
+2. Create the model using the tuned Modelfile (`temperature 0.25`, `top_p 0.9`, `num_ctx 8192`):
+
+```cmd
+cd backend\models
+ollama create engibot-model -f Modelfile
+```
+
+3. Set `AI_PROVIDER=ollama` in `backend/.env` (or choose **EngiBot Custom (Local Ollama)** directly in the model selector).
+
+## 4. Evaluate Consistency & Structure
+Test branch boundaries locally:
+
+```cmd
+backend\.venv\Scripts\python.exe backend\training\evaluate_model.py --target boundary-only
+```
+
+Or evaluate live Ollama / FastAPI responses:
+
+```cmd
+backend\.venv\Scripts\python.exe backend\training\evaluate_model.py --target ollama --model engibot-model
+```

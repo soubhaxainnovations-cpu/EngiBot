@@ -1,222 +1,107 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  StyleSheet,
-  Text,
-  View,
-  TextInput,
-  TouchableOpacity,
-  ScrollView,
+  ActivityIndicator,
+  Alert,
   FlatList,
+  Image,
   KeyboardAvoidingView,
   Platform,
-  ActivityIndicator,
-  Modal,
-  SafeAreaView,
-  StatusBar,
-  Alert,
-  Image,
-  Dimensions
+  RefreshControl,
+  StatusBar as RNStatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const SAFE_STATUS_BAR_HEIGHT = Platform.OS === 'android' ? ((StatusBar.currentHeight || 28) + 8) : 4;
-const DEFAULT_API_URL = 'https://engibot-n8e6.onrender.com';
-const LOCAL_WIFI_URL = 'http://192.168.1.35:8000';
+import {
+  DEFAULT_API_URL,
+  DISCIPLINES,
+  MODEL_OPTIONS,
+  SUGGESTIONS,
+  getPalette,
+  resolveAttachmentUrl,
+} from './src/constants/config';
+import { apiRequest, getAuthHeaders } from './src/utils/formatters';
+import { copyOrShareText } from './src/utils/share';
+import FormattedAIMessage from './src/components/FormattedAIMessage';
+import AuthScreen from './src/components/AuthScreen';
+import DrawerModal from './src/components/DrawerModal';
+import CalculatorsModal from './src/components/CalculatorsModal';
+import ExamPrepModal from './src/components/ExamPrepModal';
+import DiagramModal from './src/components/DiagramModal';
+import { ImagePreviewModal } from './src/components/ServerAndImageModals';
+import { DisciplinePickerModal, ModelPickerModal, ToolsSheetModal } from './src/components/PickerModals';
 
-// ==========================================
-// 1. MODELS & DISCIPLINES (PARITY WITH WEB)
-// ==========================================
-const MODEL_OPTIONS = [
-  {
-    id: 'auto',
-    name: 'Auto (Smart Route)',
-    shortName: 'Auto Route',
-    subtitle: 'Intelligent multi-model cascade',
-    badge: '✨ Recommended',
-    color: '#a855f7',
-    icon: 'sparkles',
-    desc: 'Auto-detects problem type. Routes calculations to Groq 120B and deep proofs to Qwen 27B / Nemotron.'
-  },
-  {
-    id: 'groq',
-    name: 'Groq 120B Flagship',
-    shortName: 'Groq 120B',
-    subtitle: 'Flagship • openai/gpt-oss-120b',
-    badge: '⚡ 120B Ultra-Fast',
-    color: '#f59e0b',
-    icon: 'flash',
-    desc: '120-Billion parameter engine. Sub-second speed, best for rapid calculations, formulas & code.'
-  },
-  {
-    id: 'qwen',
-    name: 'Qwen 27B Deep Reasoning',
-    shortName: 'Qwen 27B',
-    subtitle: 'Groq Engine • qwen/qwen3.8-27b',
-    badge: '🧠 Deep Math & Logic',
-    color: '#ec4899',
-    icon: 'hardware-chip',
-    desc: 'Specialized mathematical, algorithmic, and engineering structural derivation model.'
-  },
-  {
-    id: 'nemotron-omni',
-    name: 'Nemotron 30B Omni Reasoning',
-    shortName: 'Nemotron 30B',
-    subtitle: 'OpenRouter • Chain-of-Thought',
-    badge: '🔬 Step-by-Step Logic',
-    color: '#06b6d4',
-    icon: 'git-network',
-    desc: 'Active free chain-of-thought logic engine. Great for circuit theory, proofs & analysis.'
-  },
-  {
-    id: 'nemotron-ultra',
-    name: 'Nemotron 550B Ultra',
-    shortName: 'Nemotron 550B',
-    subtitle: 'OpenRouter • 550-Billion Scale',
-    badge: '🏛️ 550B Flagship',
-    color: '#10b981',
-    icon: 'planet',
-    desc: 'Massive 550-Billion parameter open-weights model for comprehensive engineering textbooks & systems.'
-  },
-  {
-    id: 'cohere-code',
-    name: 'Cohere Mini Code',
-    shortName: 'Cohere Code',
-    subtitle: 'OpenRouter • Code & Syntax',
-    badge: '💻 Algorithms & Code',
-    color: '#8b5cf6',
-    icon: 'code-slash',
-    desc: 'Optimized for Python, C++, Java, MATLAB, Verilog, SQL, and algorithm design.'
-  },
-  {
-    id: 'openrouter',
-    name: 'Nemotron 3.5 Cloud',
-    shortName: 'Nemotron 3.5',
-    subtitle: 'OpenRouter • Cloud Throughput',
-    badge: '🌐 Cloud Throughput',
-    color: '#3b82f6',
-    icon: 'globe',
-    desc: 'High-throughput cloud backup. Great for conceptual explanations & syllabus Q&A.'
-  }
-];
-
-const DISCIPLINES = [
-  { id: 'general', name: 'General Engineering', short: 'General', icon: 'chatbubbles-outline', prompt: 'You are an expert engineering assistant.' },
-  { id: 'cse', name: 'Computer Science (CSE)', short: 'CSE', icon: 'hardware-chip-outline', prompt: 'You are an expert Computer Science Engineer. Help with programming, algorithms, system design, and software engineering.' },
-  { id: 'civil', name: 'Civil Engineering', short: 'Civil', icon: 'construct-outline', prompt: 'You are an expert Civil Engineer. Help with structural design, construction materials, fluid mechanics, and surveying.' },
-  { id: 'ece', name: 'Electronics (ECE)', short: 'ECE', icon: 'radio-outline', prompt: 'You are an expert Electronics and Communication Engineer. Help with circuits, signals & systems, microprocessors, and communication theory.' },
-  { id: 'eee', name: 'Electrical (EEE)', short: 'EEE', icon: 'flash-outline', prompt: 'You are an expert Electrical Engineer. Help with power systems, electrical machines, control systems, and power electronics.' },
-  { id: 'mech', name: 'Mechanical (Mech)', short: 'Mech', icon: 'settings-outline', prompt: 'You are an expert Mechanical Engineer. Help with thermodynamics, solid mechanics, manufacturing, and machine design.' },
-];
-
-const LANGUAGES = [
-  { id: 'en', name: 'English' },
-  { id: 'hi', name: 'Hindi (हिंदी)' },
-  { id: 'od', name: 'Odia (ଓଡ଼ିଆ)' },
-  { id: 'te', name: 'Telugu (తెలుగు)' },
-];
-
-const SUGGESTIONS = [
-  { id: '1', title: 'Cantilever Beam Bending', desc: 'Max moment & deflection analysis', branch: 'civil', prompt: 'Calculate the maximum bending moment and deflection for a 4m cantilever steel beam with a 25 kN point load at the free end.' },
-  { id: '2', title: '3-Phase Cable Sizing', desc: 'Determine wire gauge by current & drop', branch: 'eee', prompt: 'Calculate cable size for a 3-phase 415V 45 kW motor with 0.85 power factor, 120m run length, allowing max 3% voltage drop.' },
-  { id: '3', title: 'B-Tree Node Insertion', desc: 'Algorithm & Big-O time complexity', branch: 'cse', prompt: 'Explain the algorithm and time complexity for inserting a key into a B-Tree of order m with split logic.' },
-  { id: '4', title: 'Stress-Strain & Safety', desc: 'Tensile test & yield strength factor', branch: 'mech', prompt: 'Compute tensile stress and factor of safety for a 20mm diameter rod carrying an 80 kN axial tensile load with 250 MPa yield strength.' },
-];
+const TOP_INSET =
+  Platform.OS === 'ios'
+    ? 48
+    : Platform.OS === 'android'
+      ? (RNStatusBar.currentHeight || 28) + 6
+      : 8;
 
 export default function App() {
-  const [apiUrl, setApiUrl] = useState(DEFAULT_API_URL);
+  const apiUrl = DEFAULT_API_URL;
   const [user, setUser] = useState(null);
   const [isInitializing, setIsInitializing] = useState(true);
 
-  // App Theme: 'dark' (ChatGPT dark default) | 'light'
   const [theme, setTheme] = useState('dark');
   const isDark = theme === 'dark';
+  const palette = useMemo(() => getPalette(isDark), [isDark]);
 
-  // Core Engineering Controls
   const [selectedModel, setSelectedModel] = useState('auto');
   const [activeDiscipline, setActiveDiscipline] = useState(DISCIPLINES[0]);
-  const [mode, setMode] = useState('learn'); // 'learn' (Student) | 'work' (Professional)
+  const [mode, setMode] = useState('learn');
   const [language, setLanguage] = useState('en');
+  const [platformConfig, setPlatformConfig] = useState({
+    maintenance_mode: false,
+    custom_greeting: '',
+  });
+  const [isServerOffline, setIsServerOffline] = useState(false);
 
-  // Auth State (Same as Web: 'otp' | 'login' | 'register' | 'forgot')
+  // Auth states
   const [authMode, setAuthMode] = useState('otp');
-  const [otpStep, setOtpStep] = useState('enter-email'); // 'enter-email' | 'enter-code'
-  const [forgotStep, setForgotStep] = useState('request-otp'); // 'request-otp' | 'reset-password'
+  const [otpStep, setOtpStep] = useState('enter-email');
+  const [forgotStep, setForgotStep] = useState('request-otp');
   const [emailInput, setEmailInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [fullNameInput, setFullNameInput] = useState('');
-  const [phoneInput] = useState('');
-  const [dobInput] = useState('2001-01-01');
-  const [regSemester] = useState(5);
+  const [phoneInput, setPhoneInput] = useState('');
   const [regDiscipline, setRegDiscipline] = useState('cse');
   const [countdown, setCountdown] = useState(0);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authAlert, setAuthAlert] = useState(null);
 
-  // Chat State
+  // Chat state
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
   const [isChatLoading, setIsChatLoading] = useState(false);
+  const [isRefreshingChat, setIsRefreshingChat] = useState(false);
   const [selectedAttachment, setSelectedAttachment] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
-  // Modals & Sheets
+  // Modals & navigation
   const [drawerVisible, setDrawerVisible] = useState(false);
+  const [refreshingDrawer, setRefreshingDrawer] = useState(false);
   const [modelPickerVisible, setModelPickerVisible] = useState(false);
   const [disciplinePickerVisible, setDisciplinePickerVisible] = useState(false);
   const [toolsModalVisible, setToolsModalVisible] = useState(false);
   const [calcModalVisible, setCalcModalVisible] = useState(false);
   const [examModalVisible, setExamModalVisible] = useState(false);
   const [diagramModalVisible, setDiagramModalVisible] = useState(false);
-  const [settingsVisible, setSettingsVisible] = useState(false);
-  const [customApiUrl, setCustomApiUrl] = useState(DEFAULT_API_URL);
+  const [previewImage, setPreviewImage] = useState(null);
 
-  // Conversations State
   const [conversations, setConversations] = useState([]);
   const [currentConversationId, setCurrentConversationId] = useState(null);
-
-  // Calculator Form State
-  const [calcTab, setCalcTab] = useState('civil'); // 'civil' | 'eee' | 'ece' | 'cse' | 'mech' | 'general'
-  const [calcLoading, setCalcLoading] = useState(false);
-  const [calcResult, setCalcResult] = useState(null);
-  // Beam
-  const [beamType] = useState('cantilever');
-  const [beamLoadType] = useState('point');
-  const [beamSpan, setBeamSpan] = useState(4.0);
-  const [beamLoad, setBeamLoad] = useState(25.0);
-  // Cable
-  const [cableKw, setCableKw] = useState(45.0);
-  const [cableVolt] = useState(415.0);
-  const [cableLen, setCableLen] = useState(120.0);
-  // Circuit
-  const [circR, setCircR] = useState(50.0);
-  const [circL, setCircL] = useState(100.0);
-  const [circC] = useState(10.0);
-  // Stress
-  const [stressForce, setStressForce] = useState(80.0);
-  const [stressDim1, setStressDim1] = useState(20.0);
-  const [stressYield] = useState(250.0);
-  // Unit Converter
-  const [unitCategory] = useState('pressure');
-  const [unitVal, setUnitVal] = useState(1.0);
-  const [unitFrom] = useState('bar');
-  const [unitTo] = useState('pascal');
-
-  // Exam Prep State
-  const [examTab, setExamTab] = useState('pyq'); // 'pyq' | 'quiz' | 'flashcards'
-  const [examTopic, setExamTopic] = useState('Engineering Mechanics');
-  const [examLoading, setExamLoading] = useState(false);
-  const [examResult, setExamResult] = useState(null);
-
-  // Diagram Studio State
-  const [diagramPrompt, setDiagramPrompt] = useState('Microservices architecture diagram');
-  const [diagramStyle, setDiagramStyle] = useState('schematic');
-  const [diagramLoading, setDiagramLoading] = useState(false);
 
   const flatListRef = useRef(null);
 
@@ -224,27 +109,22 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const storedUrl = await AsyncStorage.getItem('engibot_api_url');
-        if (storedUrl) {
-          setApiUrl(storedUrl);
-          setCustomApiUrl(storedUrl);
-        }
-        const storedTheme = await AsyncStorage.getItem('engibot_theme');
+        const [storedTheme, storedModel, storedMode, storedLang, storedUser] = await Promise.all([
+          AsyncStorage.getItem('engibot_theme'),
+          AsyncStorage.getItem('engibot_selected_model'),
+          AsyncStorage.getItem('engibot_mode'),
+          AsyncStorage.getItem('engibot_lang'),
+          AsyncStorage.getItem('chat_user'),
+        ]);
+
         if (storedTheme) setTheme(storedTheme);
-
-        const storedModel = await AsyncStorage.getItem('engibot_selected_model');
         if (storedModel) setSelectedModel(storedModel);
-
-        const storedMode = await AsyncStorage.getItem('engibot_mode');
         if (storedMode) setMode(storedMode);
-
-        const storedLang = await AsyncStorage.getItem('engibot_lang');
         if (storedLang) setLanguage(storedLang);
-
-        const storedUser = await AsyncStorage.getItem('chat_user');
         if (storedUser) {
           const parsed = JSON.parse(storedUser);
           setUser(parsed);
+          if (parsed.preferred_mode) setMode(parsed.preferred_mode);
           if (parsed.discipline) {
             const found = DISCIPLINES.find((d) => d.id === parsed.discipline);
             if (found) setActiveDiscipline(found);
@@ -258,61 +138,117 @@ export default function App() {
     })();
   }, []);
 
-  // OTP Countdown
+  // Fetch public platform config (maintenance_mode, custom_greeting)
   useEffect(() => {
-    if (countdown <= 0) return;
+    let active = true;
+    apiRequest(`${apiUrl}/api/platform/config`, {}, 8000)
+      .then((data) => {
+        if (active && data) {
+          setPlatformConfig(data);
+          setIsServerOffline(false);
+        }
+      })
+      .catch(() => {
+        if (active) setIsServerOffline(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [apiUrl]);
+
+  // OTP countdown timer
+  useEffect(() => {
+    if (countdown <= 0) return undefined;
     const timer = setInterval(() => {
       setCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(timer);
   }, [countdown]);
 
-  // Load chat history when user or conversation changes
+  // Fetch user profile & conversations when logged in
   useEffect(() => {
-    if (!user) return;
-    let isMounted = true;
-    const fetchHistory = async () => {
-      try {
-        let endpoint = `${apiUrl}/api/history/${user.id}?discipline=${activeDiscipline.id}`;
-        if (currentConversationId) {
-          endpoint = `${apiUrl}/api/conversations/${currentConversationId}/messages`;
+    if (!user) return undefined;
+    let mounted = true;
+    apiRequest(`${apiUrl}/api/user/profile/${user.id}`, {
+      headers: { ...getAuthHeaders(user) },
+    }, 10000)
+      .then((profile) => {
+        if (!mounted || !profile) return;
+        if (profile.preferred_mode) setMode(profile.preferred_mode);
+        if (profile.discipline) {
+          const matched = DISCIPLINES.find((d) => d.id === profile.discipline);
+          if (matched) setActiveDiscipline(matched);
         }
-        const res = await fetch(endpoint);
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && Array.isArray(data)) {
-            setMessages(data);
-          }
-        }
-      } catch (e) {
-        console.warn('Could not load history:', e.message);
-      }
-    };
-    fetchHistory();
-    return () => {
-      isMounted = false;
-    };
-  }, [user, activeDiscipline, currentConversationId, apiUrl]);
+      })
+      .catch(() => {});
 
-  // Fetch past conversations list for Drawer
-  const fetchConversationsList = async () => {
-    if (!user) return;
+    fetchConversationsList();
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, apiUrl]);
+
+  // Load selected conversation messages properly (supports { conversation, messages } object)
+  const loadConversationMessages = async (convId, { syncDiscipline = true } = {}) => {
+    if (!user || !convId) return;
     try {
-      const res = await fetch(`${apiUrl}/api/conversations/${user.id}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          setConversations(data);
-        }
+      const data = await apiRequest(`${apiUrl}/api/conversations/${convId}/messages`, {
+        headers: { ...getAuthHeaders(user) },
+      });
+      const loadedMsgs = Array.isArray(data) ? data : (data?.messages || []);
+      setMessages(loadedMsgs);
+      if (syncDiscipline && data?.conversation?.discipline) {
+        const matched = DISCIPLINES.find((d) => d.id === data.conversation.discipline);
+        if (matched) setActiveDiscipline(matched);
       }
-    } catch (e) {
-      console.warn('Could not fetch conversations:', e.message);
+      setIsServerOffline(false);
+    } catch (err) {
+      if (err.isNetworkError) setIsServerOffline(true);
+      console.warn('Could not load conversation messages:', err.message);
     }
   };
 
-  const handleOpenDrawer = () => {
-    fetchConversationsList();
-    setDrawerVisible(true);
+  useEffect(() => {
+    if (user && currentConversationId) {
+      loadConversationMessages(currentConversationId, { syncDiscipline: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentConversationId, user?.id, apiUrl]);
+
+  const fetchConversationsList = async () => {
+    if (!user) return;
+    try {
+      const data = await apiRequest(`${apiUrl}/api/conversations/${user.id}`, {
+        headers: { ...getAuthHeaders(user) },
+      }, 12000);
+      if (Array.isArray(data)) {
+        setConversations(data);
+        setIsServerOffline(false);
+      }
+    } catch (err) {
+      if (err.isNetworkError) setIsServerOffline(true);
+      console.warn('Could not fetch conversations:', err.message);
+    }
+  };
+
+  const completeLoginSession = async (userData) => {
+    await AsyncStorage.setItem('chat_user', JSON.stringify(userData));
+    setMessages([]);
+    setConversations([]);
+    setCurrentConversationId(null);
+    setSelectedAttachment(null);
+    setAuthAlert(null);
+    const nextMode = userData?.preferred_mode === 'work' ? 'work' : 'learn';
+    setMode(nextMode);
+    if (nextMode === 'work') setExamModalVisible(false);
+    await AsyncStorage.setItem('engibot_mode', nextMode);
+    if (userData?.discipline) {
+      const matched = DISCIPLINES.find((d) => d.id === userData.discipline);
+      if (matched) setActiveDiscipline(matched);
+    }
+    setUser(userData);
+    setIsServerOffline(false);
   };
 
   const toggleTheme = async () => {
@@ -321,9 +257,14 @@ export default function App() {
     await AsyncStorage.setItem('engibot_theme', nextTheme);
   };
 
+  const isExamPrepAvailable = mode !== 'work' && user?.preferred_mode !== 'work';
+
   const toggleMode = async () => {
     const nextMode = mode === 'learn' ? 'work' : 'learn';
     setMode(nextMode);
+    if (nextMode === 'work') {
+      setExamModalVisible(false);
+    }
     await AsyncStorage.setItem('engibot_mode', nextMode);
   };
 
@@ -339,68 +280,8 @@ export default function App() {
   };
 
   // ==========================================
-  // AUTH SYSTEM (PARITY WITH WEB)
+  // AUTH ACTIONS
   // ==========================================
-
-  // 1-Tap Demo Login
-  const handleDemoLogin = async () => {
-    setIsAuthLoading(true);
-    setAuthAlert(null);
-    try {
-      const res = await fetch(`${apiUrl}/api/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'demo', password: 'demo123' })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        await AsyncStorage.setItem('chat_user', JSON.stringify(data));
-        setUser(data);
-        return;
-      }
-      // Auto-register demo account
-      const regRes = await fetch(`${apiUrl}/api/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: 'Demo Student',
-          email: 'demo@engibot.local',
-          dob: '2001-01-01',
-          phone_number: '9999999999',
-          username: 'demo',
-          password: 'demo123',
-          discipline: 'general',
-          role: 'student',
-          preferred_mode: 'learn'
-        })
-      });
-      if (regRes.ok) {
-        const data = await regRes.json();
-        await AsyncStorage.setItem('chat_user', JSON.stringify(data));
-        setUser(data);
-      } else {
-        const regData = await regRes.json();
-        throw new Error(regData.detail || 'Demo login failed');
-      }
-    } catch {
-      // Offline fallback mock user
-      const mockUser = {
-        id: 9999,
-        username: 'demo',
-        name: 'Demo Student',
-        email: 'demo@engibot.local',
-        discipline: 'general',
-        role: 'student',
-        preferred_mode: 'learn'
-      };
-      await AsyncStorage.setItem('chat_user', JSON.stringify(mockUser));
-      setUser(mockUser);
-    } finally {
-      setIsAuthLoading(false);
-    }
-  };
-
-  // Auth: Email OTP Send
   const handleSendOtp = async () => {
     const cleanEmail = emailInput.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -410,13 +291,11 @@ export default function App() {
     setIsAuthLoading(true);
     setAuthAlert(null);
     try {
-      const res = await fetch(`${apiUrl}/api/otp/send`, {
+      const data = await apiRequest(`${apiUrl}/api/otp/send`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Failed to send OTP code.');
+      }, 15000);
 
       setOtpStep('enter-code');
       setCountdown(45);
@@ -434,7 +313,6 @@ export default function App() {
     }
   };
 
-  // Auth: Email OTP Verify
   const handleVerifyOtp = async () => {
     const cleanCode = otpInput.trim();
     if (cleanCode.length !== 6) {
@@ -444,17 +322,12 @@ export default function App() {
     setIsAuthLoading(true);
     setAuthAlert(null);
     try {
-      const res = await fetch(`${apiUrl}/api/otp/verify`, {
+      const data = await apiRequest(`${apiUrl}/api/otp/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: emailInput.trim().toLowerCase(), otp_code: cleanCode }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Invalid or expired OTP.');
-
-      await AsyncStorage.setItem('chat_user', JSON.stringify(data));
-      setUser(data);
-      setAuthAlert(null);
+      }, 15000);
+      await completeLoginSession(data);
     } catch (err) {
       setAuthAlert({ type: 'error', text: err.message });
     } finally {
@@ -462,7 +335,6 @@ export default function App() {
     }
   };
 
-  // Auth: Password Login
   const handlePasswordLogin = async () => {
     if (!usernameInput.trim() || !passwordInput.trim()) {
       setAuthAlert({ type: 'error', text: 'Please enter username and password.' });
@@ -471,17 +343,12 @@ export default function App() {
     setIsAuthLoading(true);
     setAuthAlert(null);
     try {
-      const res = await fetch(`${apiUrl}/api/login`, {
+      const data = await apiRequest(`${apiUrl}/api/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: usernameInput.trim(), password: passwordInput.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Invalid credentials.');
-
-      await AsyncStorage.setItem('chat_user', JSON.stringify(data));
-      setUser(data);
-      setAuthAlert(null);
+      }, 15000);
+      await completeLoginSession(data);
     } catch (err) {
       setAuthAlert({ type: 'error', text: err.message });
     } finally {
@@ -489,36 +356,32 @@ export default function App() {
     }
   };
 
-  // Auth: Register Account
   const handleRegister = async () => {
     if (!fullNameInput.trim() || !emailInput.trim() || !usernameInput.trim() || !passwordInput.trim()) {
       setAuthAlert({ type: 'error', text: 'Please fill out all required registration fields.' });
       return;
     }
+    if (passwordInput.trim().length < 6) {
+      setAuthAlert({ type: 'error', text: 'Password must be at least 6 characters.' });
+      return;
+    }
     setIsAuthLoading(true);
     setAuthAlert(null);
     try {
-      const res = await fetch(`${apiUrl}/api/register`, {
+      const data = await apiRequest(`${apiUrl}/api/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: fullNameInput.trim(),
           email: emailInput.trim().toLowerCase(),
-          dob: dobInput.trim(),
+          dob: '2001-01-01',
           phone_number: phoneInput.trim() || '9999999999',
           username: usernameInput.trim(),
           password: passwordInput.trim(),
-          semester: regSemester,
           discipline: regDiscipline,
-          preferred_mode: 'learn'
         }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Registration failed.');
-
-      await AsyncStorage.setItem('chat_user', JSON.stringify(data));
-      setUser(data);
-      setAuthAlert(null);
+      }, 15000);
+      await completeLoginSession(data);
     } catch (err) {
       setAuthAlert({ type: 'error', text: err.message });
     } finally {
@@ -526,7 +389,6 @@ export default function App() {
     }
   };
 
-  // Auth: Forgot Password Request OTP
   const handleForgotSendOtp = async () => {
     const cleanEmail = emailInput.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
@@ -536,13 +398,11 @@ export default function App() {
     setIsAuthLoading(true);
     setAuthAlert(null);
     try {
-      const res = await fetch(`${apiUrl}/api/auth/forgot-password/send-otp`, {
+      const data = await apiRequest(`${apiUrl}/api/auth/forgot-password/send-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Failed to send reset code.');
+      }, 15000);
       setForgotStep('reset-password');
       setCountdown(45);
       if (data.demo_otp) {
@@ -559,7 +419,6 @@ export default function App() {
     }
   };
 
-  // Auth: Forgot Password Reset
   const handleForgotReset = async () => {
     if (!otpInput.trim() || !newPasswordInput.trim()) {
       setAuthAlert({ type: 'error', text: 'Enter verification code and new password.' });
@@ -568,17 +427,15 @@ export default function App() {
     setIsAuthLoading(true);
     setAuthAlert(null);
     try {
-      const res = await fetch(`${apiUrl}/api/auth/forgot-password/reset`, {
+      await apiRequest(`${apiUrl}/api/auth/forgot-password/reset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: emailInput.trim().toLowerCase(),
           otp_code: otpInput.trim(),
-          new_password: newPasswordInput.trim()
+          new_password: newPasswordInput.trim(),
         }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Reset failed.');
+      }, 15000);
       setAuthAlert({ type: 'success', text: 'Password reset successful! Please sign in.' });
       setAuthMode('login');
       setPasswordInput(newPasswordInput);
@@ -589,7 +446,7 @@ export default function App() {
     }
   };
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     Alert.alert('Log out', 'Are you sure you want to log out of EngiBot?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -597,8 +454,12 @@ export default function App() {
         style: 'destructive',
         onPress: async () => {
           await AsyncStorage.removeItem('chat_user');
+          await AsyncStorage.removeItem('engibot_mode');
           setUser(null);
+          setMode('learn');
+          setExamModalVisible(false);
           setMessages([]);
+          setConversations([]);
           setCurrentConversationId(null);
           setDrawerVisible(false);
           setOtpStep('enter-email');
@@ -609,6 +470,9 @@ export default function App() {
     ]);
   };
 
+  // ==========================================
+  // CONVERSATION & CHAT ACTIONS
+  // ==========================================
   const handleNewChat = () => {
     setMessages([]);
     setInputMessage('');
@@ -617,14 +481,49 @@ export default function App() {
     setDrawerVisible(false);
   };
 
-  // ==========================================
-  // CHAT & ATTACHMENT PIPELINE
-  // ==========================================
-  const handlePickFileWeb = (accept = 'image/*') => {
-    if (Platform.OS === 'web') {
+  const handleSelectConversation = (conv) => {
+    if (!conv) return;
+    setCurrentConversationId(conv.id);
+    if (conv.discipline) {
+      const matched = DISCIPLINES.find((d) => d.id === conv.discipline);
+      if (matched) setActiveDiscipline(matched);
+    }
+    setDrawerVisible(false);
+  };
+
+  const handleDeleteConversation = (conv) => {
+    Alert.alert(
+      'Delete Session',
+      `Delete "${conv.title || 'Engineering Session'}"?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiRequest(`${apiUrl}/api/conversations/${conv.id}`, {
+                method: 'DELETE',
+                headers: { ...getAuthHeaders(user) },
+              }, 12000);
+              setConversations((prev) => prev.filter((item) => item.id !== conv.id));
+              if (currentConversationId === conv.id) {
+                handleNewChat();
+              }
+            } catch (err) {
+              Alert.alert('Delete Failed', err.message);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const handlePickFileWeb = () => {
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = accept;
+      input.accept = 'image/*,.pdf,.txt,.csv,.py,.js,.c,.cpp';
       input.onchange = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
@@ -639,7 +538,7 @@ export default function App() {
             type: detectedType,
             mimeType: file.type || 'application/octet-stream',
             size: file.size,
-            dataBase64: reader.result
+            dataBase64: reader.result,
           });
           setToolsModalVisible(false);
         };
@@ -647,1686 +546,884 @@ export default function App() {
       };
       input.click();
     } else {
+      setToolsModalVisible(false);
       Alert.alert(
-        'Upload File',
-        'Choose a sample diagram preset or enter prompt to generate CAD diagram.',
-        [{ text: 'OK' }]
+        'File Upload',
+        'Local file picker is supported on Mobile Web. On native iOS/Android, use AI CAD Schematic Studio or paste logs/formulas directly into chat.',
+        [
+          { text: 'Open CAD Studio', onPress: () => setDiagramModalVisible(true) },
+          { text: 'OK', style: 'cancel' },
+        ],
       );
     }
   };
 
-  const handleSendMessage = async (customText = null) => {
+  const scrollToEnd = () => {
+    setTimeout(() => {
+      flatListRef.current?.scrollToEnd({ animated: true });
+    }, 80);
+  };
+
+  const handleSendMessage = async (customText = null, overrideDiscipline = null) => {
     const textToSend = typeof customText === 'string' ? customText : inputMessage;
-    const text = textToSend.trim() || (selectedAttachment ? `Attached ${selectedAttachment.type}: ${selectedAttachment.name}` : '');
-    if ((!text && !selectedAttachment) || isChatLoading) return;
+    const text =
+      textToSend.trim() ||
+      (selectedAttachment ? `Attached ${selectedAttachment.type}: ${selectedAttachment.name}` : '');
+    if ((!text && !selectedAttachment) || isChatLoading || isUploading) return;
+
+    const targetDiscipline = overrideDiscipline || activeDiscipline;
 
     let fileUrl = null;
     let fileName = null;
     let fileType = null;
     let fileSize = null;
 
-    if (selectedAttachment) {
-      if (selectedAttachment.dataBase64) {
-        setIsUploading(true);
-        try {
-          const upRes = await fetch(`${apiUrl}/api/upload`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              file_name: selectedAttachment.name,
-              file_type: selectedAttachment.type,
-              mime_type: selectedAttachment.mimeType,
-              data_base64: selectedAttachment.dataBase64,
-              user_id: user?.id || 1
-            })
-          });
-          if (upRes.ok) {
-            const upData = await upRes.json();
-            fileUrl = upData.file_url;
-            fileName = upData.file_name;
-            fileType = upData.file_type;
-            fileSize = upData.file_size;
-          }
-        } catch (e) {
-          console.warn('Upload error:', e);
-        } finally {
-          setIsUploading(false);
-        }
-      } else if (selectedAttachment.url) {
-        fileUrl = selectedAttachment.url;
-        fileName = selectedAttachment.name;
-        fileType = selectedAttachment.type;
-        fileSize = selectedAttachment.size;
+    if (selectedAttachment?.dataBase64) {
+      setIsUploading(true);
+      try {
+        const upData = await apiRequest(`${apiUrl}/api/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+          body: JSON.stringify({
+            file_name: selectedAttachment.name,
+            file_type: selectedAttachment.type,
+            mime_type: selectedAttachment.mimeType,
+            data_base64: selectedAttachment.dataBase64,
+            user_id: user?.id,
+          }),
+        }, 30000);
+        fileUrl = upData.attachment_url;
+        fileName = upData.file_name;
+        fileType = upData.attachment_type;
+        fileSize = upData.file_size;
+      } catch (err) {
+        Alert.alert('Upload Failed', err.message || 'Could not upload file.');
+        setIsUploading(false);
+        return;
+      } finally {
+        setIsUploading(false);
       }
     }
 
-    const userMessage = {
+    const userMsg = {
       role: 'user',
       content: text,
       attachment_url: fileUrl,
       attachment_type: fileType,
       file_name: fileName,
-      file_size: fileSize
+      file_size: fileSize,
     };
 
-    setMessages((prev) => [...prev, userMessage]);
-    setInputMessage('');
+    setMessages((prev) => [...prev, userMsg]);
+    if (typeof customText !== 'string') setInputMessage('');
     setSelectedAttachment(null);
     setIsChatLoading(true);
+    scrollToEnd();
 
     try {
-      const res = await fetch(`${apiUrl}/api/chat`, {
+      const data = await apiRequest(`${apiUrl}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
         body: JSON.stringify({
-          user_id: user?.id || 1,
+          user_id: user?.id,
           conversation_id: currentConversationId,
           message: text,
-          discipline: activeDiscipline.id,
-          system_instruction: activeDiscipline.prompt,
-          mode: mode,
-          language: language,
+          discipline: targetDiscipline.id,
+          system_instruction: '',
+          mode,
+          language,
           model_provider: selectedModel,
-          model: selectedModel,
           attachment_url: fileUrl,
           attachment_type: fileType,
           file_name: fileName,
-          file_size: fileSize
+          file_size: fileSize,
         }),
-      });
+      }, 60000);
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Failed to fetch AI response.');
-
+      setIsServerOffline(false);
       if (data.conversation_id && !currentConversationId) {
         setCurrentConversationId(data.conversation_id);
       }
 
       const aiMessage = {
+        id: data.message_id,
         role: 'ai',
         content: data.response,
         model_used: data.model_used,
+        feedback: 0,
         attachment_url: data.attachment_url,
         attachment_type: data.attachment_type,
-        file_name: data.file_name
+        file_name: data.file_name,
       };
       setMessages((prev) => [...prev, aiMessage]);
+      fetchConversationsList();
+      scrollToEnd();
     } catch (err) {
-      const isNetErr = err.message.includes('Network request failed') || err.message.includes('Failed to fetch') || err.message.includes('NoRouteToHostException');
-      const errText = isNetErr
-        ? `Could not reach backend at ${apiUrl}. Switch to Cloud Server (Render) in Server Settings.`
+      if (err.isNetworkError) setIsServerOffline(true);
+      const errText = err.isNetworkError
+        ? 'Could not reach the server. Please check your internet connection and try again.'
         : (err.message || 'Error generating response.');
-      setMessages((prev) => [...prev, { role: 'ai', content: errText }]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'ai',
+          content: `**Request Notice:** ${errText}`,
+          isError: true,
+          retryPrompt: text,
+        },
+      ]);
+      scrollToEnd();
     } finally {
       setIsChatLoading(false);
     }
   };
 
-  const handleCopyMessage = (text, index) => {
-    setCopiedId(index);
-    setTimeout(() => setCopiedId(null), 2000);
-    Alert.alert('Copied to clipboard', 'Response text copied.');
-  };
-
-  // ==========================================
-  // DETERMINISTIC CALCULATORS RUNNER
-  // ==========================================
-  const handleRunCalculator = async () => {
-    setCalcLoading(true);
-    setCalcResult(null);
+  const handleCopyOrShare = async (text, index) => {
     try {
-      let endpoint = '';
-      let payload = { user_id: user?.id, conversation_id: currentConversationId };
-
-      if (calcTab === 'civil') {
-        endpoint = '/api/calculators/beam-bending';
-        payload = { ...payload, beam_type: beamType, load_type: beamLoadType, span_m: parseFloat(beamSpan), load_val: parseFloat(beamLoad) };
-      } else if (calcTab === 'eee') {
-        endpoint = '/api/calculators/cable-sizing';
-        payload = { ...payload, power_kw: parseFloat(cableKw), voltage_v: parseFloat(cableVolt), length_m: parseFloat(cableLen) };
-      } else if (calcTab === 'ece') {
-        endpoint = '/api/calculators/circuit-analysis';
-        payload = { ...payload, circuit_mode: 'series', resistance_ohms: parseFloat(circR), inductance_mh: parseFloat(circL), capacitance_uf: parseFloat(circC) };
-      } else if (calcTab === 'cse') {
-        endpoint = '/api/calculators/algo-complexity';
-        payload = { ...payload, algorithm: 'quicksort', raw_array: '64, 34, 25, 12, 22, 11, 90' };
-      } else if (calcTab === 'mech') {
-        endpoint = '/api/calculators/stress-strain';
-        payload = { ...payload, force_kn: parseFloat(stressForce), shape: 'circular_bar', dim1_mm: parseFloat(stressDim1), yield_strength_mpa: parseFloat(stressYield) };
-      } else if (calcTab === 'general') {
-        endpoint = '/api/calculators/unit-converter';
-        payload = { category: unitCategory, value: parseFloat(unitVal), from_unit: unitFrom, to_unit: unitTo };
+      const res = await copyOrShareText(text, 'EngiBot Answer');
+      if (res.copied) {
+        setCopiedId(index);
+        setTimeout(() => setCopiedId(null), 2000);
       }
-
-      const res = await fetch(`${apiUrl}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Calculation failed');
-      setCalcResult(data);
-    } catch (err) {
-      Alert.alert('Calculation Error', err.message);
-    } finally {
-      setCalcLoading(false);
+    } catch {
+      // Dismissed share sheet
     }
   };
 
-  // ==========================================
-  // EXAM PREP RUNNER
-  // ==========================================
-  const handleRunExamPrep = async () => {
-    setExamLoading(true);
-    setExamResult(null);
+  const handleMessageFeedback = async (messageId, msgIndex, rating) => {
+    const prevRating = messages[msgIndex]?.feedback || 0;
+    const nextRating = prevRating === rating ? 0 : rating;
+    setMessages((prev) => prev.map((m, idx) => (idx === msgIndex ? { ...m, feedback: nextRating } : m)));
+    if (!messageId || !user?.id) {
+      Alert.alert('Feedback', nextRating > 0 ? 'Thank you for rating this response!' : 'Feedback updated.');
+      return;
+    }
     try {
-      let endpoint = '/api/exam/pyq';
-      let payload = { discipline: activeDiscipline.id, university: 'BPUT', semester: 5, subject: examTopic };
-
-      if (examTab === 'quiz') {
-        endpoint = '/api/exam/quiz';
-        payload = { discipline: activeDiscipline.id, topic: examTopic, num_questions: 5 };
-      } else if (examTab === 'flashcards') {
-        endpoint = '/api/exam/flashcards';
-        payload = { discipline: activeDiscipline.id, topic: examTopic };
-      }
-
-      const res = await fetch(`${apiUrl}${endpoint}`, {
+      await apiRequest(`${apiUrl}/api/messages/${messageId}/feedback`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Exam generation failed');
-      setExamResult(data.pyq_content || data.quiz_content || data.flashcards_content);
-    } catch (err) {
-      Alert.alert('Exam Prep Error', err.message);
-    } finally {
-      setExamLoading(false);
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+        body: JSON.stringify({ user_id: user.id, feedback: nextRating }),
+      }, 10000);
+    } catch {
+      setMessages((prev) => prev.map((m, idx) => (idx === msgIndex ? { ...m, feedback: prevRating } : m)));
     }
   };
 
-  // ==========================================
-  // AI DIAGRAM & SCHEMATIC RUNNER
-  // ==========================================
-  const handleGenerateDiagram = async () => {
-    if (!diagramPrompt.trim()) return;
-    setDiagramLoading(true);
+  const handleEscalateDoubt = async (msgContent) => {
+    if (!user?.id) return;
     try {
-      const res = await fetch(`${apiUrl}/api/image/generate`, {
+      const data = await apiRequest(`${apiUrl}/api/escalate-doubt`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
         body: JSON.stringify({
-          prompt: diagramPrompt,
-          style: diagramStyle,
+          user_id: user.id,
+          conversation_id: currentConversationId,
           discipline: activeDiscipline.id,
-          research_model: selectedModel,
-          user_id: user?.id,
-          conversation_id: currentConversationId
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Diagram generation failed');
-
-      setDiagramModalVisible(false);
-      const aiMsg = {
-        role: 'ai',
-        content: `### Generated Engineering Schematic\n**Prompt:** ${diagramPrompt}\n**Style:** ${diagramStyle.toUpperCase()} • **Discipline:** ${activeDiscipline.name}`,
-        attachment_url: data.image_url,
-        attachment_type: 'image',
-        file_name: data.file_name
-      };
-      setMessages((prev) => [...prev, aiMsg]);
+          question_summary: (msgContent || inputMessage || 'Engineering doubt requiring mentor review').slice(0, 500),
+        }),
+      }, 15000);
+      Alert.alert('Doubt Escalated', `Ticket: ${data.ticket_id}\n${data.message || 'Queued for mentor review.'}`);
     } catch (err) {
-      Alert.alert('Diagram Error', err.message);
-    } finally {
-      setDiagramLoading(false);
+      Alert.alert('Escalation Failed', err.message);
     }
   };
 
-  const handleSaveApiUrl = async () => {
-    const trimmed = customApiUrl.trim().replace(/\/$/, '');
-    setApiUrl(trimmed);
-    await AsyncStorage.setItem('engibot_api_url', trimmed);
-    setSettingsVisible(false);
-    Alert.alert('Server Saved', `Backend connection set to:\n${trimmed}`);
-  };
+  const currentModelConfig = MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
+  const prioritizedSuggestions = useMemo(() => {
+    const branchFirst = [
+      ...SUGGESTIONS.filter((s) => s.branch === activeDiscipline.id),
+      ...SUGGESTIONS.filter((s) => s.branch !== activeDiscipline.id),
+    ];
+    return branchFirst.slice(0, 4);
+  }, [activeDiscipline.id]);
 
   if (isInitializing) {
     return (
-      <View style={[styles.centerContainer, { backgroundColor: isDark ? '#212121' : '#f9f9f9' }]}>
-        <ActivityIndicator size="large" color={isDark ? '#ffffff' : '#0d0d0d'} />
+      <View style={[styles.centerContainer, { backgroundColor: palette.bg }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <ActivityIndicator size="large" color={palette.accent} />
       </View>
     );
   }
 
-  const currentModelConfig = MODEL_OPTIONS.find((m) => m.id === selectedModel) || MODEL_OPTIONS[0];
-
-  // ==========================================
-  // AUTH SCREEN (PARITY WITH WEB)
-  // ==========================================
   if (!user) {
     return (
-      <SafeAreaView style={[styles.authContainer, { backgroundColor: isDark ? '#212121' : '#ffffff' }]}>
-        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? '#212121' : '#ffffff'} />
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-          <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled">
-            
-            {/* Top Brand Emblem */}
-            <View style={styles.brandBox}>
-              <View style={[styles.brandIconCircle, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}>
-                <Ionicons name="sparkles" size={32} color={isDark ? '#ffffff' : '#0d0d0d'} />
-              </View>
-              <Text style={[styles.brandTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>EngiBot</Text>
-              <Text style={[styles.brandSubtitle, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-                AI Engineering Assistant & Deterministic Calculation Suite
-              </Text>
-            </View>
-
-            {/* Quick 1-Tap Demo Pill */}
-            <TouchableOpacity
-              style={[styles.demoPill, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-              onPress={handleDemoLogin}
-              disabled={isAuthLoading}
-            >
-              <Ionicons name="flash" size={16} color="#eab308" />
-              <Text style={[styles.demoPillText, { color: isDark ? '#f3f4f6' : '#111827' }]}>
-                {isAuthLoading ? 'Starting Demo...' : 'Instant 1-Tap Demo Access'}
-              </Text>
-              <Ionicons name="arrow-forward" size={14} color={isDark ? '#9ca3af' : '#6b7280'} />
-            </TouchableOpacity>
-
-            <View style={styles.dividerRow}>
-              <View style={[styles.dividerLine, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} />
-              <Text style={[styles.dividerText, { color: isDark ? '#737373' : '#9ca3af' }]}>OR SIGN IN</Text>
-              <View style={[styles.dividerLine, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} />
-            </View>
-
-            {/* Auth Mode Tabs (Email OTP | Password | Register) */}
-            <View style={[styles.authTabPill, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}>
-              <TouchableOpacity
-                style={[styles.authTabOption, authMode === 'otp' && (isDark ? styles.authTabActiveDark : styles.authTabActiveLight)]}
-                onPress={() => { setAuthMode('otp'); setAuthAlert(null); }}
-              >
-                <Text style={[styles.authTabText, authMode === 'otp' ? (isDark ? styles.textWhite : styles.textBlack) : styles.textMuted]}>Email OTP</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.authTabOption, authMode === 'login' && (isDark ? styles.authTabActiveDark : styles.authTabActiveLight)]}
-                onPress={() => { setAuthMode('login'); setAuthAlert(null); }}
-              >
-                <Text style={[styles.authTabText, authMode === 'login' ? (isDark ? styles.textWhite : styles.textBlack) : styles.textMuted]}>Password</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.authTabOption, authMode === 'register' && (isDark ? styles.authTabActiveDark : styles.authTabActiveLight)]}
-                onPress={() => { setAuthMode('register'); setAuthAlert(null); }}
-              >
-                <Text style={[styles.authTabText, authMode === 'register' ? (isDark ? styles.textWhite : styles.textBlack) : styles.textMuted]}>Register</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Alert Box */}
-            {authAlert && (
-              <View style={[styles.alertBox, authAlert.type === 'error' ? styles.alertError : styles.alertSuccess]}>
-                <Ionicons name={authAlert.type === 'error' ? 'alert-circle' : 'checkmark-circle'} size={18} color={authAlert.type === 'error' ? '#ef4444' : '#22c55e'} />
-                <Text style={[styles.alertText, authAlert.type === 'error' ? styles.alertTextError : styles.alertTextSuccess]}>{authAlert.text}</Text>
-              </View>
-            )}
-
-            {/* Email OTP Flow */}
-            {authMode === 'otp' && (
-              <View>
-                {otpStep === 'enter-email' ? (
-                  <>
-                    <TextInput
-                      style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                      placeholder="Student or Faculty Email"
-                      placeholderTextColor={isDark ? '#888' : '#aaa'}
-                      value={emailInput}
-                      onChangeText={setEmailInput}
-                      keyboardType="email-address"
-                      autoCapitalize="none"
-                    />
-                    <TouchableOpacity style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]} onPress={handleSendOtp} disabled={isAuthLoading}>
-                      {isAuthLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Send OTP Code</Text>}
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <>
-                    <TextInput
-                      style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5', letterSpacing: 6, textAlign: 'center', fontSize: 22 }]}
-                      placeholder="6-digit code"
-                      placeholderTextColor={isDark ? '#888' : '#aaa'}
-                      value={otpInput}
-                      onChangeText={setOtpInput}
-                      keyboardType="number-pad"
-                      maxLength={6}
-                    />
-                    <TouchableOpacity style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]} onPress={handleVerifyOtp} disabled={isAuthLoading}>
-                      {isAuthLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Verify & Sign In</Text>}
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => setOtpStep('enter-email')} style={{ alignSelf: 'center', marginTop: 12 }}>
-                      <Text style={{ color: isDark ? '#9ca3af' : '#6b7280', fontSize: 13 }}>Change email</Text>
-                    </TouchableOpacity>
-                  </>
-                )}
-              </View>
-            )}
-
-            {/* Password Login Flow */}
-            {authMode === 'login' && (
-              <View>
-                <TextInput
-                  style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                  placeholder="Username or Email"
-                  placeholderTextColor={isDark ? '#888' : '#aaa'}
-                  value={usernameInput}
-                  onChangeText={setUsernameInput}
-                  autoCapitalize="none"
-                />
-                <TextInput
-                  style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                  placeholder="Password"
-                  placeholderTextColor={isDark ? '#888' : '#aaa'}
-                  value={passwordInput}
-                  onChangeText={setPasswordInput}
-                  secureTextEntry
-                />
-                <TouchableOpacity style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]} onPress={handlePasswordLogin} disabled={isAuthLoading}>
-                  {isAuthLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Sign In</Text>}
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => { setAuthMode('forgot'); setForgotStep('request-otp'); setAuthAlert(null); }} style={{ alignSelf: 'center', marginTop: 14 }}>
-                  <Text style={{ color: isDark ? '#9ca3af' : '#6b7280', fontSize: 13 }}>Forgot password?</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* Register Flow (Full Parity with Web) */}
-            {authMode === 'register' && (
-              <View>
-                <TextInput
-                  style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                  placeholder="Full Name *"
-                  placeholderTextColor={isDark ? '#888' : '#aaa'}
-                  value={fullNameInput}
-                  onChangeText={setFullNameInput}
-                />
-                <TextInput
-                  style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                  placeholder="Email Address *"
-                  placeholderTextColor={isDark ? '#888' : '#aaa'}
-                  value={emailInput}
-                  onChangeText={setEmailInput}
-                  keyboardType="email-address"
-                  autoCapitalize="none"
-                />
-                <TextInput
-                  style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                  placeholder="Username *"
-                  placeholderTextColor={isDark ? '#888' : '#aaa'}
-                  value={usernameInput}
-                  onChangeText={setUsernameInput}
-                  autoCapitalize="none"
-                />
-                <TextInput
-                  style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                  placeholder="Password *"
-                  placeholderTextColor={isDark ? '#888' : '#aaa'}
-                  value={passwordInput}
-                  onChangeText={setPasswordInput}
-                  secureTextEntry
-                />
-
-                {/* Discipline Selector Chips */}
-                <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12, marginBottom: 8, marginTop: 4 }}>Select Engineering Branch:</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 16 }}>
-                  {DISCIPLINES.map((d) => (
-                    <TouchableOpacity
-                      key={d.id}
-                      style={[styles.presetChipBtn, { backgroundColor: regDiscipline === d.id ? (isDark ? '#fff' : '#000') : (isDark ? '#333' : '#e5e5e5') }]}
-                      onPress={() => setRegDiscipline(d.id)}
-                    >
-                      <Text style={[styles.presetChipText, { color: regDiscipline === d.id ? (isDark ? '#000' : '#fff') : (isDark ? '#aaa' : '#555') }]}>
-                        {d.short}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <TouchableOpacity style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]} onPress={handleRegister} disabled={isAuthLoading}>
-                  {isAuthLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Complete Registration</Text>}
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* Forgot Password Flow */}
-            {authMode === 'forgot' && (
-              <View>
-                {forgotStep === 'request-otp' ? (
-                  <>
-                    <TextInput
-                      style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                      placeholder="Registered Email"
-                      placeholderTextColor={isDark ? '#888' : '#aaa'}
-                      value={emailInput}
-                      onChangeText={setEmailInput}
-                      keyboardType="email-address"
-                      autoCapitalize="none"
-                    />
-                    <TouchableOpacity style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]} onPress={handleForgotSendOtp} disabled={isAuthLoading}>
-                      {isAuthLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Send Reset Code</Text>}
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <>
-                    <TextInput
-                      style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5', letterSpacing: 4, textAlign: 'center' }]}
-                      placeholder="6-digit reset code"
-                      placeholderTextColor={isDark ? '#888' : '#aaa'}
-                      value={otpInput}
-                      onChangeText={setOtpInput}
-                      keyboardType="number-pad"
-                    />
-                    <TextInput
-                      style={[styles.gptInput, { backgroundColor: isDark ? '#2f2f2f' : '#f9f9f9', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#424242' : '#e5e5e5' }]}
-                      placeholder="Enter new password"
-                      placeholderTextColor={isDark ? '#888' : '#aaa'}
-                      value={newPasswordInput}
-                      onChangeText={setNewPasswordInput}
-                      secureTextEntry
-                    />
-                    <TouchableOpacity style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]} onPress={handleForgotReset} disabled={isAuthLoading}>
-                      {isAuthLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Set New Password</Text>}
-                    </TouchableOpacity>
-                  </>
-                )}
-                <TouchableOpacity onPress={() => { setAuthMode('login'); setAuthAlert(null); }} style={{ alignSelf: 'center', marginTop: 14 }}>
-                  <Text style={{ color: isDark ? '#9ca3af' : '#6b7280', fontSize: 13 }}>Back to sign in</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* Server Settings Link */}
-            <TouchableOpacity style={styles.serverSettingsLink} onPress={() => setSettingsVisible(true)}>
-              <Ionicons name="globe-outline" size={13} color={isDark ? '#737373' : '#9ca3af'} />
-              <Text style={[styles.serverSettingsLinkText, { color: isDark ? '#737373' : '#9ca3af' }]} numberOfLines={1}>
-                Server: {apiUrl}
-              </Text>
-            </TouchableOpacity>
-
-          </ScrollView>
-        </KeyboardAvoidingView>
-
-        {/* Server Connection Modal */}
-        <Modal visible={settingsVisible} transparent animationType="fade">
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalBox, { backgroundColor: isDark ? '#262626' : '#ffffff' }]}>
-              <Text style={[styles.modalHeader, { color: isDark ? '#fff' : '#000' }]}>Server Connection</Text>
-              <Text style={[styles.modalSub, { color: isDark ? '#9ca3af' : '#6b7280' }]}>Select or enter backend API URL:</Text>
-
-              <TextInput
-                style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                value={customApiUrl}
-                onChangeText={setCustomApiUrl}
-                autoCapitalize="none"
-              />
-
-              <View style={styles.presetChipWrap}>
-                <TouchableOpacity style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} onPress={() => setCustomApiUrl(DEFAULT_API_URL)}>
-                  <Text style={[styles.presetChipText, { color: isDark ? '#fff' : '#000' }]}>Cloud (Render)</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} onPress={() => setCustomApiUrl(LOCAL_WIFI_URL)}>
-                  <Text style={[styles.presetChipText, { color: isDark ? '#fff' : '#000' }]}>PC Wi-Fi (.35)</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} onPress={() => setCustomApiUrl('http://10.0.2.2:8000')}>
-                  <Text style={[styles.presetChipText, { color: isDark ? '#fff' : '#000' }]}>Emulator</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.modalBtnRow}>
-                <TouchableOpacity style={styles.modalSecondaryBtn} onPress={() => setSettingsVisible(false)}>
-                  <Text style={{ color: isDark ? '#9ca3af' : '#6b7280' }}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[styles.modalPrimaryBtn, { backgroundColor: isDark ? '#fff' : '#000' }]} onPress={handleSaveApiUrl}>
-                  <Text style={{ color: isDark ? '#000' : '#fff', fontWeight: '700' }}>Save</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      </SafeAreaView>
+      <>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <AuthScreen
+          isDark={isDark}
+          topInset={TOP_INSET}
+          authMode={authMode}
+          setAuthMode={setAuthMode}
+          otpStep={otpStep}
+          setOtpStep={setOtpStep}
+          forgotStep={forgotStep}
+          setForgotStep={setForgotStep}
+          emailInput={emailInput}
+          setEmailInput={setEmailInput}
+          otpInput={otpInput}
+          setOtpInput={setOtpInput}
+          usernameInput={usernameInput}
+          setUsernameInput={setUsernameInput}
+          passwordInput={passwordInput}
+          setPasswordInput={setPasswordInput}
+          newPasswordInput={newPasswordInput}
+          setNewPasswordInput={setNewPasswordInput}
+          fullNameInput={fullNameInput}
+          setFullNameInput={setFullNameInput}
+          phoneInput={phoneInput}
+          setPhoneInput={setPhoneInput}
+          regDiscipline={regDiscipline}
+          setRegDiscipline={setRegDiscipline}
+          countdown={countdown}
+          isAuthLoading={isAuthLoading}
+          authAlert={authAlert}
+          setAuthAlert={setAuthAlert}
+          onSendOtp={handleSendOtp}
+          onVerifyOtp={handleVerifyOtp}
+          onPasswordLogin={handlePasswordLogin}
+          onRegister={handleRegister}
+          onForgotSendOtp={handleForgotSendOtp}
+          onForgotReset={handleForgotReset}
+        />
+      </>
     );
   }
 
-  // ==========================================
-  // MAIN WORKSPACE (CHATGPT MOBILE ERGONOMICS)
-  // ==========================================
   return (
-    <SafeAreaView style={[styles.mainWorkspace, { backgroundColor: isDark ? '#212121' : '#ffffff' }]}>
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? '#212121' : '#ffffff'} />
+    <View style={[styles.workspace, { backgroundColor: palette.bg, paddingTop: TOP_INSET }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
 
       {/* Top Navigation Bar */}
-      <View style={[styles.chatGptHeader, { borderBottomColor: isDark ? '#2f2f2f' : '#f0f0f0' }]}>
-        
-        {/* Left: Sidebar Hamburger Menu */}
-        <TouchableOpacity style={styles.headerIconBtn} onPress={handleOpenDrawer}>
-          <Ionicons name="menu-outline" size={26} color={isDark ? '#ffffff' : '#0d0d0d'} />
+      <View style={[styles.header, { borderBottomColor: palette.border, backgroundColor: palette.bg }]}>
+        <TouchableOpacity
+          style={styles.headerIconBtn}
+          onPress={() => {
+            fetchConversationsList();
+            setDrawerVisible(true);
+          }}
+          accessibilityLabel="Open menu"
+        >
+          <Ionicons name="menu-outline" size={25} color={palette.text} />
         </TouchableOpacity>
 
-        {/* Center: Model Selector Pill */}
         <TouchableOpacity
-          style={[styles.modelDropdownPill, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}
+          style={[styles.modelPill, { backgroundColor: palette.surface, borderColor: palette.border }]}
           onPress={() => setModelPickerVisible(true)}
         >
-          <Text style={[styles.modelDropdownTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>
-            {currentModelConfig.shortName}
-          </Text>
-          <Ionicons name="chevron-down" size={14} color={isDark ? '#9ca3af' : '#6b7280'} />
+          <Ionicons name={currentModelConfig.icon} size={14} color={currentModelConfig.color} />
+          <Text style={[styles.modelPillTitle, { color: palette.text }]}>{currentModelConfig.shortName}</Text>
+          <Ionicons name="chevron-down" size={14} color={palette.textSecondary} />
         </TouchableOpacity>
 
-        {/* Mode Switcher Pill (Learn vs Work) */}
         <TouchableOpacity
-          style={[styles.modeTogglePill, { backgroundColor: mode === 'learn' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(16, 185, 129, 0.15)' }]}
+          style={[
+            styles.modePill,
+            { backgroundColor: mode === 'learn' ? palette.accentSoft : palette.successSoft },
+          ]}
           onPress={toggleMode}
         >
-          <Text style={[styles.modeToggleText, { color: mode === 'learn' ? '#3b82f6' : '#10b981' }]}>
+          <Text style={[styles.modePillText, { color: mode === 'learn' ? palette.accent : palette.success }]}>
             {mode === 'learn' ? '🎓 Learn' : '💼 Work'}
           </Text>
         </TouchableOpacity>
 
-        {/* Right: New Chat Pen */}
-        <TouchableOpacity style={styles.headerIconBtn} onPress={handleNewChat}>
-          <Ionicons name="create-outline" size={24} color={isDark ? '#ffffff' : '#0d0d0d'} />
+        <TouchableOpacity style={styles.headerIconBtn} onPress={handleNewChat} accessibilityLabel="New chat">
+          <Ionicons name="create-outline" size={23} color={palette.text} />
         </TouchableOpacity>
       </View>
 
-      {/* Messages Feed */}
-      <FlatList
-        ref={flatListRef}
-        data={messages}
-        keyExtractor={(_, index) => index.toString()}
-        contentContainerStyle={[styles.chatStreamContent, messages.length === 0 && styles.chatStreamEmpty]}
-        onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
-        ListEmptyComponent={
-          <View style={styles.emptyScreenWrap}>
-            <View style={[styles.emptyLogoCircle, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}>
-              <Ionicons name="sparkles" size={32} color={isDark ? '#ffffff' : '#0d0d0d'} />
-            </View>
-            <Text style={[styles.emptyGreeting, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>
-              {activeDiscipline.name}
-            </Text>
-            <Text style={[styles.emptySubtext, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-              Running on {currentModelConfig.name} in {mode.toUpperCase()} mode.
-            </Text>
-
-            {/* Suggestion Cards */}
-            <View style={styles.suggestionGrid}>
-              {SUGGESTIONS.map((item) => (
-                <TouchableOpacity
-                  key={item.id}
-                  style={[styles.suggestionCard, { backgroundColor: isDark ? '#2a2a2a' : '#f9f9f9', borderColor: isDark ? '#383838' : '#e5e5e5' }]}
-                  onPress={() => {
-                    const matched = DISCIPLINES.find((d) => d.id === item.branch) || DISCIPLINES[0];
-                    setActiveDiscipline(matched);
-                    handleSendMessage(item.prompt);
-                  }}
-                >
-                  <Text style={[styles.suggestionTitle, { color: isDark ? '#f3f4f6' : '#111827' }]}>{item.title}</Text>
-                  <Text style={[styles.suggestionDesc, { color: isDark ? '#9ca3af' : '#6b7280' }]} numberOfLines={2}>{item.desc}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
-        }
-        renderItem={({ item, index }) => {
-          const isUser = item.role === 'user';
-          const fileUri = item.attachment_url?.startsWith('http')
-            ? item.attachment_url
-            : `${apiUrl}${item.attachment_url}`;
-
-          if (isUser) {
-            return (
-              <View style={styles.userMessageRow}>
-                <View style={[styles.userMessageBubble, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}>
-                  {item.attachment_url && item.attachment_type === 'image' && (
-                    <Image source={{ uri: fileUri }} style={styles.attachedImage} resizeMode="cover" />
-                  )}
-                  {item.attachment_url && item.attachment_type !== 'image' && (
-                    <View style={styles.fileAttachmentBadge}>
-                      <Ionicons name="document-text" size={16} color={isDark ? '#9ca3af' : '#6b7280'} />
-                      <Text style={[styles.fileAttachmentText, { color: isDark ? '#fff' : '#000' }]} numberOfLines={1}>
-                        {item.file_name || 'Attached file'}
-                      </Text>
-                    </View>
-                  )}
-                  <Text style={[styles.userMessageText, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>{item.content}</Text>
-                </View>
-              </View>
-            );
-          }
-
-          // Assistant Response
-          return (
-            <View style={styles.aiMessageRow}>
-              <View style={styles.aiMessageHeader}>
-                <View style={[styles.aiAvatar, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}>
-                  <Ionicons name="sparkles" size={14} color={isDark ? '#fff' : '#000'} />
-                </View>
-                <Text style={[styles.aiSenderLabel, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-                  EngiBot {item.model_used ? `• ${item.model_used}` : ''}
-                </Text>
-              </View>
-
-              {item.attachment_url && item.attachment_type === 'image' && (
-                <Image source={{ uri: fileUri }} style={styles.aiGeneratedImage} resizeMode="contain" />
-              )}
-
-              <Text style={[styles.aiMessageText, { color: isDark ? '#ececec' : '#171717' }]}>
-                {item.content}
-              </Text>
-
-              {/* Action Toolbar */}
-              <View style={styles.aiActionRow}>
-                <TouchableOpacity style={styles.aiActionBtn} onPress={() => handleCopyMessage(item.content, index)}>
-                  <Ionicons
-                    name={copiedId === index ? 'checkmark-outline' : 'copy-outline'}
-                    size={16}
-                    color={copiedId === index ? '#22c55e' : (isDark ? '#888' : '#666')}
-                  />
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.aiActionBtn} onPress={() => Alert.alert('Feedback', 'Thank you for rating this response!')}>
-                  <Ionicons name="thumbs-up-outline" size={16} color={isDark ? '#888' : '#666'} />
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.aiActionBtn} onPress={() => Alert.alert('Feedback', 'We appreciate your feedback.')}>
-                  <Ionicons name="thumbs-down-outline" size={16} color={isDark ? '#888' : '#666'} />
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.aiActionBtn} onPress={() => handleSendMessage(`Elaborate further: ${messages[index - 1]?.content || ''}`)}>
-                  <Ionicons name="reload-outline" size={16} color={isDark ? '#888' : '#666'} />
-                </TouchableOpacity>
-              </View>
-            </View>
-          );
-        }}
-        ListFooterComponent={
-          isChatLoading ? (
-            <View style={styles.aiThinkingRow}>
-              <View style={[styles.aiAvatar, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4' }]}>
-                <Ionicons name="sparkles" size={14} color={isDark ? '#fff' : '#000'} />
-              </View>
-              <View style={styles.thinkingDots}>
-                <ActivityIndicator size="small" color={isDark ? '#fff' : '#000'} />
-                <Text style={[styles.thinkingText, { color: isDark ? '#9ca3af' : '#6b7280' }]}>Thinking with {currentModelConfig.shortName}...</Text>
-              </View>
-            </View>
-          ) : null
-        }
-      />
-
-      {/* Attachment Preview Chip */}
-      {selectedAttachment && (
-        <View style={[styles.previewPill, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4', borderColor: isDark ? '#424242' : '#e5e5e5' }]}>
-          <Ionicons name={selectedAttachment.type === 'image' ? 'image' : 'document-text'} size={18} color={isDark ? '#fff' : '#000'} />
-          <Text style={[styles.previewPillText, { color: isDark ? '#fff' : '#000' }]} numberOfLines={1}>
-            {selectedAttachment.name}
+      {/* Compact Branch & Tools Strip */}
+      <View style={[styles.subHeaderBar, { borderBottomColor: palette.border, backgroundColor: palette.surface }]}>
+        <TouchableOpacity
+          style={[styles.branchPill, { backgroundColor: palette.surfaceAlt }]}
+          onPress={() => setDisciplinePickerVisible(true)}
+        >
+          <Ionicons name={activeDiscipline.icon} size={14} color={activeDiscipline.color || palette.accent} />
+          <Text style={[styles.branchPillText, { color: palette.text }]} numberOfLines={1}>
+            {activeDiscipline.short}
           </Text>
-          <TouchableOpacity onPress={() => setSelectedAttachment(null)}>
-            <Ionicons name="close-circle" size={18} color={isDark ? '#888' : '#aaa'} />
+          <Ionicons name="chevron-down" size={12} color={palette.textMuted} />
+        </TouchableOpacity>
+
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <TouchableOpacity
+            style={[styles.quickToolChip, { backgroundColor: palette.surfaceAlt }]}
+            onPress={() => setCalcModalVisible(true)}
+          >
+            <Ionicons name="calculator-outline" size={13} color={palette.accent} />
+            <Text style={[styles.quickToolText, { color: palette.text }]}>Calcs</Text>
           </TouchableOpacity>
+          {isExamPrepAvailable && (
+            <TouchableOpacity
+              style={[styles.quickToolChip, { backgroundColor: palette.surfaceAlt }]}
+              onPress={() => setExamModalVisible(true)}
+            >
+              <Ionicons name="school-outline" size={13} color={palette.warning} />
+              <Text style={[styles.quickToolText, { color: palette.text }]}>Exam</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={[styles.quickToolChip, { backgroundColor: palette.surfaceAlt }]}
+            onPress={() => setDiagramModalVisible(true)}
+          >
+            <Ionicons name="color-palette-outline" size={13} color="#a855f7" />
+            <Text style={[styles.quickToolText, { color: palette.text }]}>CAD</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Maintenance / Offline Banners */}
+      {platformConfig?.maintenance_mode && (
+        <View style={[styles.statusBanner, { backgroundColor: palette.warningSoft, borderColor: palette.warning }]}>
+          <Ionicons name="warning-outline" size={16} color={palette.warning} />
+          <Text style={[styles.statusBannerText, { color: palette.warning }]}>
+            Maintenance Mode Active: Responses may be restricted while updates run.
+          </Text>
         </View>
       )}
 
-      {/* Signature Floating ChatGPT Input Pill */}
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}>
-        <View style={styles.bottomBarContainer}>
-          <View style={[styles.floatingInputPill, { backgroundColor: isDark ? '#2f2f2f' : '#f4f4f4', borderColor: isDark ? '#3d3d3d' : '#e5e5e5' }]}>
-            
-            {/* Left: Plus Action Menu */}
+      {isServerOffline && (
+        <TouchableOpacity
+          style={[styles.statusBanner, { backgroundColor: palette.dangerSoft, borderColor: palette.danger }]}
+          onPress={() => {
+            apiRequest(`${apiUrl}/api/platform/config`, {}, 8000)
+              .then((data) => {
+                if (data) setPlatformConfig(data);
+                setIsServerOffline(false);
+              })
+              .catch(() => setIsServerOffline(true));
+          }}
+        >
+          <Ionicons name="cloud-offline-outline" size={16} color={palette.danger} />
+          <Text style={[styles.statusBannerText, { color: palette.danger }]}>
+            Unable to connect. Check your internet connection and tap to retry.
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      {/* Main Content Area with Keyboard Avoiding */}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 4 : 0}
+        style={{ flex: 1 }}
+      >
+        <View style={{ flex: 1 }}>
+          <FlatList
+            ref={flatListRef}
+            data={messages}
+            keyExtractor={(item, index) => (item.id ? `msg-${item.id}` : `idx-${index}`)}
+            contentContainerStyle={[styles.chatStream, messages.length === 0 && styles.chatStreamEmpty]}
+            keyboardShouldPersistTaps="handled"
+            onScroll={(e) => {
+              const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
+              const distFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
+              setShowScrollBottom(distFromBottom > 180 && messages.length > 0);
+            }}
+            scrollEventThrottle={100}
+            refreshControl={
+              currentConversationId ? (
+                <RefreshControl
+                  refreshing={isRefreshingChat}
+                  onRefresh={async () => {
+                    setIsRefreshingChat(true);
+                    await loadConversationMessages(currentConversationId, { syncDiscipline: false });
+                    setIsRefreshingChat(false);
+                  }}
+                  tintColor={palette.accent}
+                />
+              ) : undefined
+            }
+            ListEmptyComponent={
+              <View style={styles.emptyWrap}>
+                <View style={[styles.emptyCircle, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                  <Ionicons name={activeDiscipline.icon} size={30} color={activeDiscipline.color || palette.accent} />
+                </View>
+                <Text style={[styles.emptyTitle, { color: palette.text }]}>{activeDiscipline.name}</Text>
+                <Text style={[styles.emptySub, { color: palette.textSecondary }]}>
+                  {platformConfig?.custom_greeting?.trim()
+                    ? platformConfig.custom_greeting
+                    : `Running ${currentModelConfig.name} • ${mode.toUpperCase()} mode`}
+                </Text>
+
+                <View style={styles.suggestionGrid}>
+                  {prioritizedSuggestions.map((item) => (
+                    <TouchableOpacity
+                      key={item.id}
+                      style={[
+                        styles.suggestionCard,
+                        { backgroundColor: palette.surface, borderColor: palette.border },
+                      ]}
+                      onPress={() => {
+                        const matched = DISCIPLINES.find((d) => d.id === item.branch) || activeDiscipline;
+                        setActiveDiscipline(matched);
+                        handleSendMessage(item.prompt, matched);
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <Text style={[styles.suggestionTitle, { color: palette.text }]} numberOfLines={1}>
+                          {item.title}
+                        </Text>
+                        <Text style={[styles.branchTag, { color: palette.accent, backgroundColor: palette.accentSoft }]}>
+                          {item.branch.toUpperCase()}
+                        </Text>
+                      </View>
+                      <Text style={[styles.suggestionDesc, { color: palette.textSecondary }]} numberOfLines={2}>
+                        {item.desc}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+            }
+            renderItem={({ item, index }) => {
+              const isUser = item.role === 'user';
+              const fileUri = resolveAttachmentUrl(apiUrl, item.attachment_url);
+
+              if (isUser) {
+                return (
+                  <View style={styles.userRow}>
+                    <View style={[styles.userBubble, { backgroundColor: isDark ? '#2e2e36' : '#e2e8f0' }]}>
+                      {item.attachment_url && item.attachment_type === 'image' && (
+                        <TouchableOpacity
+                          onPress={() => setPreviewImage({ uri: fileUri, fileName: item.file_name })}
+                        >
+                          <Image source={{ uri: fileUri }} style={styles.attachedImg} resizeMode="cover" />
+                        </TouchableOpacity>
+                      )}
+                      {item.attachment_url && item.attachment_type !== 'image' && (
+                        <View style={styles.fileBadge}>
+                          <Ionicons name="document-text" size={16} color={palette.textSecondary} />
+                          <Text style={[styles.fileBadgeText, { color: palette.text }]} numberOfLines={1}>
+                            {item.file_name || 'Attached file'}
+                          </Text>
+                        </View>
+                      )}
+                      <Text selectable style={[styles.userMsgText, { color: palette.text }]}>
+                        {item.content}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              }
+
+              const modelLabel = item.model_used || item.model;
+              const previousUserMsg =
+                messages
+                  .slice(0, index)
+                  .reverse()
+                  .find((m) => m.role === 'user')?.content || '';
+
+              return (
+                <View
+                  style={[
+                    styles.aiRow,
+                    item.isError && {
+                      backgroundColor: palette.dangerSoft,
+                      padding: 12,
+                      borderRadius: 14,
+                      borderWidth: 1,
+                      borderColor: palette.danger,
+                    },
+                  ]}
+                >
+                  <View style={styles.aiHeader}>
+                    <View style={[styles.aiAvatar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                      <Ionicons name={item.isError ? 'alert-circle' : 'sparkles'} size={13} color={item.isError ? palette.danger : palette.accent} />
+                    </View>
+                    <Text style={[styles.aiSender, { color: palette.textSecondary }]}>
+                      EngiBot{modelLabel ? ` • ${modelLabel}` : ''}
+                    </Text>
+                  </View>
+
+                  {item.attachment_url && item.attachment_type === 'image' && (
+                    <TouchableOpacity
+                      style={{ width: '100%' }}
+                      onPress={() => setPreviewImage({ uri: fileUri, fileName: item.file_name })}
+                    >
+                      <Image source={{ uri: fileUri }} style={styles.aiImage} resizeMode="contain" />
+                    </TouchableOpacity>
+                  )}
+
+                  <FormattedAIMessage content={item.content} isDark={isDark} textStyle={styles.aiMsgText} />
+
+                  {item.isError && item.retryPrompt ? (
+                    <TouchableOpacity
+                      style={[styles.retryChip, { backgroundColor: palette.surface, borderColor: palette.border }]}
+                      onPress={() => handleSendMessage(item.retryPrompt)}
+                    >
+                      <Ionicons name="refresh-outline" size={14} color={palette.accent} />
+                      <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>Retry Prompt</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <View style={styles.aiActionRow}>
+                      <TouchableOpacity
+                        style={styles.aiActionBtn}
+                        onPress={() => handleCopyOrShare(item.content, index)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons
+                          name={copiedId === index ? 'checkmark-outline' : (Platform.OS === 'web' ? 'copy-outline' : 'share-outline')}
+                          size={16}
+                          color={copiedId === index ? palette.success : palette.textSecondary}
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.aiActionBtn}
+                        onPress={() => handleMessageFeedback(item.id, index, 1)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons
+                          name={item.feedback === 1 ? 'thumbs-up' : 'thumbs-up-outline'}
+                          size={16}
+                          color={item.feedback === 1 ? palette.success : palette.textSecondary}
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.aiActionBtn}
+                        onPress={() => handleMessageFeedback(item.id, index, -1)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons
+                          name={item.feedback === -1 ? 'thumbs-down' : 'thumbs-down-outline'}
+                          size={16}
+                          color={item.feedback === -1 ? palette.danger : palette.textSecondary}
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.aiActionBtn}
+                        onPress={() => handleEscalateDoubt(item.content)}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      >
+                        <Ionicons name="shield-checkmark-outline" size={16} color={palette.textSecondary} />
+                      </TouchableOpacity>
+                      {Boolean(previousUserMsg) && (
+                        <TouchableOpacity
+                          style={styles.aiActionBtn}
+                          onPress={() => handleSendMessage(`Elaborate further with step-by-step engineering details: ${previousUserMsg}`)}
+                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        >
+                          <Ionicons name="reload-outline" size={16} color={palette.textSecondary} />
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
+                </View>
+              );
+            }}
+            ListFooterComponent={
+              isChatLoading ? (
+                <View style={styles.thinkingRow}>
+                  <View style={[styles.aiAvatar, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                    <Ionicons name="sparkles" size={13} color={palette.accent} />
+                  </View>
+                  <ActivityIndicator size="small" color={palette.accent} />
+                  <Text style={{ color: palette.textSecondary, fontSize: 13 }}>
+                    Thinking with {currentModelConfig.shortName}...
+                  </Text>
+                </View>
+              ) : null
+            }
+          />
+
+          {showScrollBottom && (
+            <TouchableOpacity
+              style={[styles.scrollBottomFab, { backgroundColor: palette.surface, borderColor: palette.border }]}
+              onPress={scrollToEnd}
+            >
+              <Ionicons name="arrow-down" size={18} color={palette.text} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {selectedAttachment && (
+          <View style={[styles.previewPill, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+            <Ionicons
+              name={selectedAttachment.type === 'image' ? 'image' : 'document-text'}
+              size={16}
+              color={palette.accent}
+            />
+            <Text style={[styles.previewPillText, { color: palette.text }]} numberOfLines={1}>
+              {selectedAttachment.name}
+            </Text>
+            <TouchableOpacity onPress={() => setSelectedAttachment(null)}>
+              <Ionicons name="close-circle" size={18} color={palette.textMuted} />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View style={styles.bottomBar}>
+          <View style={[styles.inputPill, { backgroundColor: palette.surface, borderColor: palette.border }]}>
             <TouchableOpacity style={styles.inputPlusBtn} onPress={() => setToolsModalVisible(true)}>
-              <Ionicons name="add" size={24} color={isDark ? '#ffffff' : '#0d0d0d'} />
+              <Ionicons name="add" size={24} color={palette.text} />
             </TouchableOpacity>
 
-            {/* Center: Input Text */}
             <TextInput
-              style={[styles.floatingTextInput, { color: isDark ? '#ffffff' : '#0d0d0d' }]}
-              placeholder={`Ask ${activeDiscipline.short}...`}
-              placeholderTextColor={isDark ? '#888888' : '#9ca3af'}
+              style={[styles.textInput, { color: palette.text }]}
+              placeholder={`Ask ${activeDiscipline.short} (${mode})...`}
+              placeholderTextColor={palette.textMuted}
               value={inputMessage}
               onChangeText={setInputMessage}
               multiline
             />
 
-            {/* Right: Circular Send Button */}
             {inputMessage.trim() || selectedAttachment ? (
               <TouchableOpacity
-                style={[styles.circularSendBtn, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]}
+                style={[styles.sendBtn, { backgroundColor: palette.primary }]}
                 onPress={() => handleSendMessage()}
                 disabled={isChatLoading || isUploading}
               >
                 {isUploading ? (
-                  <ActivityIndicator size="small" color={isDark ? '#000' : '#fff'} />
+                  <ActivityIndicator size="small" color={palette.primaryText} />
                 ) : (
-                  <Ionicons name="arrow-up" size={20} color={isDark ? '#000000' : '#ffffff'} />
+                  <Ionicons name="arrow-up" size={19} color={palette.primaryText} />
                 )}
               </TouchableOpacity>
             ) : (
-              <TouchableOpacity style={styles.circularSendBtnDisabled} onPress={() => Alert.alert('Language', `Active response language: ${language.toUpperCase()}. Change in menu.`)}>
-                <Ionicons name="language-outline" size={20} color={isDark ? '#888888' : '#9ca3af'} />
+              <TouchableOpacity
+                style={[styles.langBadgeBtn, { backgroundColor: palette.surfaceAlt }]}
+                onPress={() => setDrawerVisible(true)}
+              >
+                <Text style={{ color: palette.textSecondary, fontSize: 11, fontWeight: '700' }}>
+                  {language.toUpperCase()}
+                </Text>
               </TouchableOpacity>
             )}
           </View>
         </View>
       </KeyboardAvoidingView>
 
-      {/* ================================================== */}
-      {/* SIDEBAR DRAWER (History & Controls)                */}
-      {/* ================================================== */}
-      <Modal visible={drawerVisible} transparent animationType="fade">
-        <View style={styles.drawerBackdrop}>
-          <TouchableOpacity style={styles.drawerOutsideTouch} onPress={() => setDrawerVisible(false)} />
-          <View style={[styles.drawerPanel, { backgroundColor: isDark ? '#171717' : '#ffffff' }]}>
-            
-            {/* Drawer Top Action */}
-            <View style={styles.drawerTop}>
-              <TouchableOpacity style={[styles.newChatDrawerBtn, { backgroundColor: isDark ? '#262626' : '#f4f4f4' }]} onPress={handleNewChat}>
-                <Ionicons name="add-circle-outline" size={20} color={isDark ? '#fff' : '#000'} />
-                <Text style={[styles.newChatDrawerText, { color: isDark ? '#fff' : '#000' }]}>New chat</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => setDrawerVisible(false)} style={{ padding: 6 }}>
-                <Ionicons name="close" size={24} color={isDark ? '#888' : '#666'} />
-              </TouchableOpacity>
-            </View>
+      {/* Modals */}
+      <DrawerModal
+        visible={drawerVisible}
+        onClose={() => setDrawerVisible(false)}
+        isDark={isDark}
+        topInset={TOP_INSET}
+        user={user}
+        activeDiscipline={activeDiscipline}
+        mode={mode}
+        language={language}
+        conversations={conversations}
+        currentConversationId={currentConversationId}
+        refreshing={refreshingDrawer}
+        onRefresh={async () => {
+          setRefreshingDrawer(true);
+          await fetchConversationsList();
+          setRefreshingDrawer(false);
+        }}
+        onNewChat={handleNewChat}
+        onSelectConversation={handleSelectConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onOpenDisciplinePicker={() => setDisciplinePickerVisible(true)}
+        onSelectLanguage={handleSelectLanguage}
+        onToggleTheme={toggleTheme}
+        onLogout={handleLogout}
+      />
 
-            {/* Quick Switchers: Discipline & Language */}
-            <View style={{ paddingHorizontal: 16, marginBottom: 12 }}>
-              <TouchableOpacity
-                style={[styles.drawerQuickBtn, { backgroundColor: isDark ? '#262626' : '#f4f4f4' }]}
-                onPress={() => { setDrawerVisible(false); setDisciplinePickerVisible(true); }}
-              >
-                <Ionicons name="school-outline" size={18} color={isDark ? '#fff' : '#000'} />
-                <Text style={[styles.drawerQuickText, { color: isDark ? '#fff' : '#000' }]}>{activeDiscipline.name}</Text>
-                <Ionicons name="chevron-forward" size={14} color="#888" />
-              </TouchableOpacity>
-            </View>
+      <ModelPickerModal
+        visible={modelPickerVisible}
+        onClose={() => setModelPickerVisible(false)}
+        isDark={isDark}
+        selectedModel={selectedModel}
+        onSelectModel={handleSelectModel}
+      />
 
-            {/* Past Conversations List */}
-            <Text style={[styles.drawerSectionLabel, { color: isDark ? '#737373' : '#9ca3af' }]}>RECENT SESSIONS</Text>
-            <ScrollView style={{ flex: 1 }}>
-              {conversations.length > 0 ? (
-                conversations.map((c) => (
-                  <TouchableOpacity
-                    key={c.id}
-                    style={[styles.drawerChatItem, { backgroundColor: currentConversationId === c.id ? (isDark ? '#333' : '#e5e5e5') : (isDark ? '#212121' : '#f9f9f9') }]}
-                    onPress={() => {
-                      setCurrentConversationId(c.id);
-                      setDrawerVisible(false);
-                    }}
-                  >
-                    <Ionicons name="chatbubble-ellipses-outline" size={16} color={isDark ? '#9ca3af' : '#6b7280'} />
-                    <Text style={[styles.drawerChatTitle, { color: isDark ? '#ececec' : '#171717' }]} numberOfLines={1}>
-                      {c.title || 'Engineering Session'}
-                    </Text>
-                  </TouchableOpacity>
-                ))
-              ) : (
-                <View style={{ paddingVertical: 16, paddingHorizontal: 16 }}>
-                  <Text style={{ color: isDark ? '#737373' : '#9ca3af', fontSize: 13 }}>No saved sessions.</Text>
-                </View>
-              )}
-            </ScrollView>
+      <DisciplinePickerModal
+        visible={disciplinePickerVisible}
+        onClose={() => setDisciplinePickerVisible(false)}
+        isDark={isDark}
+        activeDiscipline={activeDiscipline}
+        onSelectDiscipline={(d) => {
+          setActiveDiscipline(d);
+          setDisciplinePickerVisible(false);
+        }}
+      />
 
-            {/* Language Selector Row */}
-            <View style={{ paddingHorizontal: 16, paddingVertical: 8, borderTopWidth: 1, borderTopColor: isDark ? '#262626' : '#f0f0f0' }}>
-              <Text style={{ color: isDark ? '#737373' : '#9ca3af', fontSize: 11, fontWeight: '700', marginBottom: 6 }}>LANGUAGE</Text>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                {LANGUAGES.map((l) => (
-                  <TouchableOpacity
-                    key={l.id}
-                    style={[styles.presetChipBtn, { backgroundColor: language === l.id ? (isDark ? '#fff' : '#000') : (isDark ? '#262626' : '#e5e5e5') }]}
-                    onPress={() => handleSelectLanguage(l.id)}
-                  >
-                    <Text style={[styles.presetChipText, { color: language === l.id ? (isDark ? '#000' : '#fff') : (isDark ? '#aaa' : '#555') }]}>
-                      {l.id.toUpperCase()}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
+      <ToolsSheetModal
+        visible={toolsModalVisible}
+        onClose={() => setToolsModalVisible(false)}
+        isDark={isDark}
+        showExamPrep={isExamPrepAvailable}
+        onOpenCalculators={() => {
+          setToolsModalVisible(false);
+          setCalcModalVisible(true);
+        }}
+        onOpenExamPrep={() => {
+          setToolsModalVisible(false);
+          if (isExamPrepAvailable) setExamModalVisible(true);
+        }}
+        onOpenDiagram={() => {
+          setToolsModalVisible(false);
+          setDiagramModalVisible(true);
+        }}
+        onPickFile={handlePickFileWeb}
+      />
 
-            {/* Bottom Profile Row */}
-            <View style={[styles.drawerBottomSection, { borderTopColor: isDark ? '#262626' : '#f0f0f0' }]}>
-              <View style={styles.drawerUserRow}>
-                <View style={[styles.drawerAvatar, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]}>
-                  <Text style={{ color: isDark ? '#fff' : '#000', fontWeight: '700' }}>
-                    {(user.name || user.username || 'U')[0].toUpperCase()}
-                  </Text>
-                </View>
-                <View style={{ flex: 1, marginLeft: 10 }}>
-                  <Text style={[styles.drawerUserName, { color: isDark ? '#fff' : '#000' }]} numberOfLines={1}>
-                    {user.name || user.username}
-                  </Text>
-                  <Text style={{ color: isDark ? '#888' : '#888', fontSize: 11 }}>
-                    {user.discipline?.toUpperCase() || 'STUDENT'} • {mode.toUpperCase()}
-                  </Text>
-                </View>
-                <TouchableOpacity onPress={toggleTheme} style={{ padding: 6 }}>
-                  <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={20} color={isDark ? '#fff' : '#000'} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => setSettingsVisible(true)} style={{ padding: 6 }}>
-                  <Ionicons name="settings-outline" size={20} color={isDark ? '#888' : '#666'} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={handleLogout} style={{ padding: 6 }}>
-                  <Ionicons name="log-out-outline" size={20} color="#ef4444" />
-                </TouchableOpacity>
-              </View>
-            </View>
+      <CalculatorsModal
+        visible={calcModalVisible}
+        onClose={() => setCalcModalVisible(false)}
+        isDark={isDark}
+        apiUrl={apiUrl}
+        user={user}
+        currentConversationId={currentConversationId}
+        initialTab={activeDiscipline.id}
+        onInsertToChat={(msg) => handleSendMessage(msg)}
+      />
 
-          </View>
-        </View>
-      </Modal>
+      <ExamPrepModal
+        visible={examModalVisible && isExamPrepAvailable}
+        onClose={() => setExamModalVisible(false)}
+        isDark={isDark}
+        apiUrl={apiUrl}
+        user={user}
+        activeDiscipline={activeDiscipline}
+        onInsertToChat={(msg) => handleSendMessage(msg)}
+      />
 
-      {/* ================================================== */}
-      {/* MODEL SELECTOR BOTTOM SHEET (ALL 7 WEB MODELS)     */}
-      {/* ================================================== */}
-      <Modal visible={modelPickerVisible} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setModelPickerVisible(false)} />
-          <View style={[styles.bottomSheetCard, { backgroundColor: isDark ? '#262626' : '#ffffff' }]}>
-            <View style={styles.sheetHandle} />
-            <Text style={[styles.sheetTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>Select AI Engine</Text>
-            <Text style={[styles.sheetDesc, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-              Choose from 7 specialized models. Switch anytime per query.
-            </Text>
+      <DiagramModal
+        visible={diagramModalVisible}
+        onClose={() => setDiagramModalVisible(false)}
+        isDark={isDark}
+        apiUrl={apiUrl}
+        activeDiscipline={activeDiscipline}
+        selectedModel={selectedModel}
+        user={user}
+        currentConversationId={currentConversationId}
+        onDiagramGenerated={(aiMsg) => {
+          setMessages((prev) => [...prev, aiMsg]);
+          scrollToEnd();
+        }}
+      />
 
-            <ScrollView style={{ maxHeight: 380 }}>
-              {MODEL_OPTIONS.map((m) => {
-                const isSelected = selectedModel === m.id;
-                return (
-                  <TouchableOpacity
-                    key={m.id}
-                    style={[styles.modelRowItem, { backgroundColor: isSelected ? (isDark ? '#333333' : '#f0f0f0') : 'transparent' }]}
-                    onPress={() => handleSelectModel(m.id)}
-                  >
-                    <View style={[styles.modelRowIcon, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4' }]}>
-                      <Ionicons name={m.icon} size={20} color={m.color} />
-                    </View>
-                    <View style={{ flex: 1, marginLeft: 12 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Text style={[styles.modelRowName, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>{m.name}</Text>
-                      </View>
-                      <Text style={{ color: m.color, fontSize: 11, fontWeight: '700', marginTop: 1 }}>{m.badge}</Text>
-                      <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12, marginTop: 2 }}>{m.desc}</Text>
-                    </View>
-                    {isSelected && <Ionicons name="checkmark" size={20} color={isDark ? '#ffffff' : '#0d0d0d'} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ================================================== */}
-      {/* DISCIPLINE SELECTOR BOTTOM SHEET                   */}
-      {/* ================================================== */}
-      <Modal visible={disciplinePickerVisible} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setDisciplinePickerVisible(false)} />
-          <View style={[styles.bottomSheetCard, { backgroundColor: isDark ? '#262626' : '#ffffff' }]}>
-            <View style={styles.sheetHandle} />
-            <Text style={[styles.sheetTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>Engineering Discipline</Text>
-            {DISCIPLINES.map((d) => (
-              <TouchableOpacity
-                key={d.id}
-                style={[styles.disciplineRowItem, { backgroundColor: activeDiscipline.id === d.id ? (isDark ? '#333' : '#f0f0f0') : 'transparent' }]}
-                onPress={() => { setActiveDiscipline(d); setDisciplinePickerVisible(false); }}
-              >
-                <Ionicons name={d.icon} size={20} color={isDark ? '#fff' : '#000'} />
-                <Text style={[styles.disciplineRowName, { color: isDark ? '#fff' : '#000', marginLeft: 12, flex: 1 }]}>{d.name}</Text>
-                {activeDiscipline.id === d.id && <Ionicons name="checkmark" size={20} color={isDark ? '#fff' : '#000'} />}
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-      </Modal>
-
-      {/* ================================================== */}
-      {/* TOOLS & SUITE ACTION SHEET (+)                     */}
-      {/* ================================================== */}
-      <Modal visible={toolsModalVisible} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setToolsModalVisible(false)} />
-          <View style={[styles.bottomSheetCard, { backgroundColor: isDark ? '#262626' : '#ffffff' }]}>
-            <View style={styles.sheetHandle} />
-            <Text style={[styles.sheetTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>Engineering Tools & Studio</Text>
-
-            {/* Calculators Suite */}
-            <TouchableOpacity style={styles.toolActionRow} onPress={() => { setToolsModalVisible(false); setCalcModalVisible(true); }}>
-              <View style={[styles.toolActionIcon, { backgroundColor: '#3b82f6' }]}>
-                <Ionicons name="calculator" size={22} color="#ffffff" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 14 }}>
-                <Text style={[styles.toolActionTitle, { color: isDark ? '#fff' : '#000' }]}>Deterministic Calculators</Text>
-                <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12 }}>Beam Bending, Cable Sizing, Circuits & Stress</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* Exam Prep Mode */}
-            <TouchableOpacity style={styles.toolActionRow} onPress={() => { setToolsModalVisible(false); setExamModalVisible(true); }}>
-              <View style={[styles.toolActionIcon, { backgroundColor: '#f59e0b' }]}>
-                <Ionicons name="school" size={22} color="#ffffff" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 14 }}>
-                <Text style={[styles.toolActionTitle, { color: isDark ? '#fff' : '#000' }]}>Exam Prep Suite (PYQs & Quizzes)</Text>
-                <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12 }}>High-yield questions, MCQ practice & flashcards</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* AI Technical Schematic Studio */}
-            <TouchableOpacity style={styles.toolActionRow} onPress={() => { setToolsModalVisible(false); setDiagramModalVisible(true); }}>
-              <View style={[styles.toolActionIcon, { backgroundColor: '#8b5cf6' }]}>
-                <Ionicons name="color-palette" size={22} color="#ffffff" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 14 }}>
-                <Text style={[styles.toolActionTitle, { color: isDark ? '#fff' : '#000' }]}>AI CAD Schematic Studio</Text>
-                <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12 }}>Generate technical drawings and system blueprints</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* Attach Photo / File */}
-            <TouchableOpacity style={styles.toolActionRow} onPress={() => handlePickFileWeb('image/*')}>
-              <View style={[styles.toolActionIcon, { backgroundColor: '#10b981' }]}>
-                <Ionicons name="image" size={22} color="#ffffff" />
-              </View>
-              <View style={{ flex: 1, marginLeft: 14 }}>
-                <Text style={[styles.toolActionTitle, { color: isDark ? '#fff' : '#000' }]}>Upload Diagram / Photo</Text>
-                <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12 }}>Attach schematic image for AI analysis</Text>
-              </View>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ================================================== */}
-      {/* DETERMINISTIC CALCULATORS MODAL                    */}
-      {/* ================================================== */}
-      <Modal visible={calcModalVisible} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setCalcModalVisible(false)} />
-          <View style={[styles.bottomSheetCard, { backgroundColor: isDark ? '#262626' : '#ffffff', maxHeight: '85%' }]}>
-            <View style={styles.sheetHandle} />
-            <Text style={[styles.sheetTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>Engineering Calculators</Text>
-
-            {/* Calculator Branch Tabs */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-              {['civil', 'eee', 'ece', 'cse', 'mech', 'general'].map((t) => (
-                <TouchableOpacity
-                  key={t}
-                  style={[styles.presetChipBtn, { backgroundColor: calcTab === t ? (isDark ? '#fff' : '#000') : (isDark ? '#333' : '#e5e5e5'), marginRight: 6 }]}
-                  onPress={() => { setCalcTab(t); setCalcResult(null); }}
-                >
-                  <Text style={[styles.presetChipText, { color: calcTab === t ? (isDark ? '#000' : '#fff') : (isDark ? '#aaa' : '#555') }]}>
-                    {t.toUpperCase()}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            <ScrollView style={{ maxHeight: 340 }}>
-              {calcTab === 'civil' && (
-                <View>
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Span Length (meters):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={beamSpan.toString()}
-                    onChangeText={(v) => setBeamSpan(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Load (kN):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={beamLoad.toString()}
-                    onChangeText={(v) => setBeamLoad(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                </View>
-              )}
-
-              {calcTab === 'eee' && (
-                <View>
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Motor Power (kW):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={cableKw.toString()}
-                    onChangeText={(v) => setCableKw(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Length of Run (meters):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={cableLen.toString()}
-                    onChangeText={(v) => setCableLen(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                </View>
-              )}
-
-              {calcTab === 'mech' && (
-                <View>
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Axial Force (kN):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={stressForce.toString()}
-                    onChangeText={(v) => setStressForce(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Rod Diameter (mm):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={stressDim1.toString()}
-                    onChangeText={(v) => setStressDim1(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                </View>
-              )}
-
-              {calcTab === 'ece' && (
-                <View>
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Resistance (Ohms):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={circR.toString()}
-                    onChangeText={(v) => setCircR(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Inductance (mH):</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={circL.toString()}
-                    onChangeText={(v) => setCircL(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                </View>
-              )}
-
-              {calcTab === 'cse' && (
-                <View style={{ paddingVertical: 10 }}>
-                  <Text style={{ color: isDark ? '#fff' : '#000', fontWeight: '600' }}>Algorithm Complexity Benchmarking</Text>
-                  <Text style={{ color: isDark ? '#888' : '#666', fontSize: 12, marginTop: 4 }}>
-                    Benchmarks Quicksort, Mergesort, and Heapsort with operation counts and Big-O curves.
-                  </Text>
-                </View>
-              )}
-
-              {calcTab === 'general' && (
-                <View>
-                  <Text style={{ color: isDark ? '#aaa' : '#555', fontSize: 12 }}>Value:</Text>
-                  <TextInput
-                    style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-                    value={unitVal.toString()}
-                    onChangeText={(v) => setUnitVal(parseFloat(v) || 0)}
-                    keyboardType="numeric"
-                  />
-                </View>
-              )}
-
-              <TouchableOpacity
-                style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d', marginTop: 10 }]}
-                onPress={handleRunCalculator}
-                disabled={calcLoading}
-              >
-                {calcLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Run Calculation</Text>}
-              </TouchableOpacity>
-
-              {/* Formatted Result Card */}
-              {calcResult && (
-                <View style={[styles.calcResultBox, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4' }]}>
-                  <Text style={{ color: '#22c55e', fontWeight: '700', fontSize: 14 }}>{calcResult.title || 'Calculation Result'}</Text>
-                  {calcResult.standard_cited && (
-                    <Text style={{ color: isDark ? '#aaa' : '#666', fontSize: 11, marginTop: 2 }}>Standard: {calcResult.standard_cited}</Text>
-                  )}
-                  <Text style={{ color: isDark ? '#fff' : '#000', fontSize: 13, marginTop: 8 }}>
-                    {JSON.stringify(calcResult.results || calcResult, null, 2)}
-                  </Text>
-                  <TouchableOpacity
-                    style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#ddd', marginTop: 10, alignSelf: 'flex-start' }]}
-                    onPress={() => {
-                      setCalcModalVisible(false);
-                      handleSendMessage(`[CALCULATION: ${calcTab.toUpperCase()}]\n${JSON.stringify(calcResult.results || calcResult)}`);
-                    }}
-                  >
-                    <Text style={{ color: isDark ? '#fff' : '#000', fontSize: 12, fontWeight: '700' }}>Insert into Chat</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ================================================== */}
-      {/* EXAM PREP SUITE MODAL (PYQs & Quizzes)             */}
-      {/* ================================================== */}
-      <Modal visible={examModalVisible} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setExamModalVisible(false)} />
-          <View style={[styles.bottomSheetCard, { backgroundColor: isDark ? '#262626' : '#ffffff', maxHeight: '80%' }]}>
-            <View style={styles.sheetHandle} />
-            <Text style={[styles.sheetTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>Exam Prep Suite</Text>
-            
-            <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
-              {['pyq', 'quiz', 'flashcards'].map((tab) => (
-                <TouchableOpacity
-                  key={tab}
-                  style={[styles.presetChipBtn, { backgroundColor: examTab === tab ? (isDark ? '#fff' : '#000') : (isDark ? '#333' : '#e5e5e5') }]}
-                  onPress={() => { setExamTab(tab); setExamResult(null); }}
-                >
-                  <Text style={[styles.presetChipText, { color: examTab === tab ? (isDark ? '#000' : '#fff') : (isDark ? '#aaa' : '#555') }]}>
-                    {tab.toUpperCase()}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <TextInput
-              style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-              placeholder="Topic (e.g. Thermodynamics, Data Structures)"
-              placeholderTextColor={isDark ? '#888' : '#aaa'}
-              value={examTopic}
-              onChangeText={setExamTopic}
-            />
-
-            <TouchableOpacity
-              style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]}
-              onPress={handleRunExamPrep}
-              disabled={examLoading}
-            >
-              {examLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Generate Materials</Text>}
-            </TouchableOpacity>
-
-            {examResult && (
-              <ScrollView style={{ marginTop: 12, maxHeight: 180 }}>
-                <Text style={{ color: isDark ? '#ececec' : '#171717', fontSize: 13, lineHeight: 20 }}>{examResult}</Text>
-                <TouchableOpacity
-                  style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#ddd', marginTop: 10, alignSelf: 'flex-start' }]}
-                  onPress={() => {
-                    setExamModalVisible(false);
-                    handleSendMessage(`[EXAM PREP: ${examTab.toUpperCase()}]\n${examResult}`);
-                  }}
-                >
-                  <Text style={{ color: isDark ? '#fff' : '#000', fontSize: 12, fontWeight: '700' }}>Insert into Chat</Text>
-                </TouchableOpacity>
-              </ScrollView>
-            )}
-          </View>
-        </View>
-      </Modal>
-
-      {/* ================================================== */}
-      {/* AI SCHEMATIC STUDIO MODAL                          */}
-      {/* ================================================== */}
-      <Modal visible={diagramModalVisible} transparent animationType="slide">
-        <View style={styles.sheetBackdrop}>
-          <TouchableOpacity style={{ flex: 1 }} onPress={() => setDiagramModalVisible(false)} />
-          <View style={[styles.bottomSheetCard, { backgroundColor: isDark ? '#262626' : '#ffffff' }]}>
-            <View style={styles.sheetHandle} />
-            <Text style={[styles.sheetTitle, { color: isDark ? '#ffffff' : '#0d0d0d' }]}>AI CAD Schematic Studio</Text>
-
-            <TextInput
-              style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-              placeholder="Describe schematic (e.g. Distributed database topology)"
-              placeholderTextColor={isDark ? '#888' : '#aaa'}
-              value={diagramPrompt}
-              onChangeText={setDiagramPrompt}
-            />
-
-            <View style={{ flexDirection: 'row', gap: 6, marginBottom: 14 }}>
-              {['schematic', 'cad', 'circuit', 'flowchart'].map((s) => (
-                <TouchableOpacity
-                  key={s}
-                  style={[styles.presetChipBtn, { backgroundColor: diagramStyle === s ? (isDark ? '#fff' : '#000') : (isDark ? '#333' : '#e5e5e5') }]}
-                  onPress={() => setDiagramStyle(s)}
-                >
-                  <Text style={[styles.presetChipText, { color: diagramStyle === s ? (isDark ? '#000' : '#fff') : (isDark ? '#aaa' : '#555') }]}>
-                    {s.toUpperCase()}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            <TouchableOpacity
-              style={[styles.gptButton, { backgroundColor: isDark ? '#ffffff' : '#0d0d0d' }]}
-              onPress={handleGenerateDiagram}
-              disabled={diagramLoading}
-            >
-              {diagramLoading ? <ActivityIndicator color={isDark ? '#000' : '#fff'} /> : <Text style={[styles.gptButtonText, { color: isDark ? '#000' : '#fff' }]}>Render Blueprint</Text>}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Global Server Settings Modal */}
-      <Modal visible={settingsVisible} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalBox, { backgroundColor: isDark ? '#262626' : '#ffffff' }]}>
-            <Text style={[styles.modalHeader, { color: isDark ? '#fff' : '#000' }]}>Server Connection</Text>
-            <Text style={[styles.modalSub, { color: isDark ? '#9ca3af' : '#6b7280' }]}>Configure backend API URL for this mobile app:</Text>
-
-            <TextInput
-              style={[styles.gptInput, { backgroundColor: isDark ? '#1f1f1f' : '#f4f4f4', color: isDark ? '#fff' : '#000', borderColor: isDark ? '#3d3d3d' : '#ddd' }]}
-              value={customApiUrl}
-              onChangeText={setCustomApiUrl}
-              autoCapitalize="none"
-            />
-
-            <View style={styles.presetChipWrap}>
-              <TouchableOpacity style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} onPress={() => setCustomApiUrl(DEFAULT_API_URL)}>
-                <Text style={[styles.presetChipText, { color: isDark ? '#fff' : '#000' }]}>Cloud (Render)</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} onPress={() => setCustomApiUrl(LOCAL_WIFI_URL)}>
-                <Text style={[styles.presetChipText, { color: isDark ? '#fff' : '#000' }]}>PC Wi-Fi (.35)</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.presetChipBtn, { backgroundColor: isDark ? '#333' : '#e5e5e5' }]} onPress={() => setCustomApiUrl('http://10.0.2.2:8000')}>
-                <Text style={[styles.presetChipText, { color: isDark ? '#fff' : '#000' }]}>Emulator</Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={styles.modalBtnRow}>
-              <TouchableOpacity style={styles.modalSecondaryBtn} onPress={() => setSettingsVisible(false)}>
-                <Text style={{ color: isDark ? '#9ca3af' : '#6b7280' }}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.modalPrimaryBtn, { backgroundColor: isDark ? '#fff' : '#000' }]} onPress={handleSaveApiUrl}>
-                <Text style={{ color: isDark ? '#000' : '#fff', fontWeight: '700' }}>Save</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-    </SafeAreaView>
+      <ImagePreviewModal image={previewImage} onClose={() => setPreviewImage(null)} />
+    </View>
   );
 }
 
-// ==========================================
-// STYLES (CHATGPT MODERN DESIGN SYSTEM)
-// ==========================================
 const styles = StyleSheet.create({
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  authContainer: {
-    flex: 1,
-    paddingTop: SAFE_STATUS_BAR_HEIGHT,
-  },
-  authScroll: {
-    padding: 24,
-    justifyContent: 'center',
-    minHeight: '100%',
-  },
-  brandBox: {
-    alignItems: 'center',
-    marginBottom: 24,
-  },
-  brandIconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  brandTitle: {
-    fontSize: 28,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  brandSubtitle: {
-    fontSize: 13,
-    marginTop: 6,
-    textAlign: 'center',
-    lineHeight: 18,
-  },
-  demoPill: {
+  centerContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  workspace: { flex: 1 },
+  header: {
+    height: 54,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 24,
-    borderWidth: 1,
-    marginBottom: 20,
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    borderBottomWidth: 1,
   },
-  demoPillText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  dividerRow: {
+  headerIconBtn: { width: 42, height: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 21 },
+  modelPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 18,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-  },
-  dividerText: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginHorizontal: 12,
-    letterSpacing: 0.5,
-  },
-  authTabPill: {
-    flexDirection: 'row',
-    borderRadius: 12,
-    padding: 4,
-    marginBottom: 18,
-  },
-  authTabOption: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  authTabActiveDark: {
-    backgroundColor: '#3d3d3d',
-  },
-  authTabActiveLight: {
-    backgroundColor: '#ffffff',
-  },
-  authTabText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  textWhite: { color: '#ffffff' },
-  textBlack: { color: '#0d0d0d' },
-  textMuted: { color: '#888888' },
-  alertBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 12,
-    borderRadius: 10,
-    marginBottom: 16,
-  },
-  alertError: {
-    backgroundColor: 'rgba(239, 68, 68, 0.15)',
-  },
-  alertSuccess: {
-    backgroundColor: 'rgba(34, 197, 94, 0.15)',
-  },
-  alertText: {
-    fontSize: 13,
-    flex: 1,
-  },
-  alertTextError: {
-    color: '#ef4444',
-  },
-  alertTextSuccess: {
-    color: '#22c55e',
-  },
-  gptInput: {
-    height: 48,
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    fontSize: 14,
-    marginBottom: 12,
-  },
-  gptButton: {
-    height: 48,
-    borderRadius: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  gptButtonText: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  serverSettingsLink: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
     gap: 6,
-    marginTop: 22,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 18,
+    borderWidth: 1,
   },
-  serverSettingsLinkText: {
-    fontSize: 12,
-  },
-
-  // Main Workspace
-  mainWorkspace: {
-    flex: 1,
-    paddingTop: SAFE_STATUS_BAR_HEIGHT,
-  },
-  chatGptHeader: {
-    height: 56,
+  modelPillTitle: { fontSize: 13.5, fontWeight: '700' },
+  modePill: { paddingVertical: 5, paddingHorizontal: 10, borderRadius: 14 },
+  modePillText: { fontSize: 11.5, fontWeight: '700' },
+  subHeaderBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 12,
+    paddingVertical: 7,
     borderBottomWidth: 1,
   },
-  headerIconBtn: {
-    width: 44,
-    height: 44,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderRadius: 22,
-  },
-  modelDropdownPill: {
+  branchPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 7,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-  },
-  modelDropdownTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  modeTogglePill: {
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-    borderRadius: 14,
-  },
-  modeToggleText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  chatStreamContent: {
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 24,
-  },
-  chatStreamEmpty: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
-  emptyScreenWrap: {
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    marginTop: 10,
-  },
-  emptyLogoCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  emptyGreeting: {
-    fontSize: 22,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginBottom: 4,
-  },
-  emptySubtext: {
-    fontSize: 13,
-    textAlign: 'center',
-    marginBottom: 20,
-  },
-  suggestionGrid: {
-    width: '100%',
-    gap: 10,
-  },
-  suggestionCard: {
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  suggestionTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  suggestionDesc: {
-    fontSize: 12,
-    lineHeight: 16,
-  },
-
-  // Message Rows
-  userMessageRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    marginVertical: 10,
-  },
-  userMessageBubble: {
-    maxWidth: '82%',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 20,
-  },
-  userMessageText: {
-    fontSize: 15,
-    lineHeight: 22,
-  },
-  aiMessageRow: {
-    marginVertical: 12,
-    alignItems: 'flex-start',
-  },
-  aiMessageHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 6,
-  },
-  aiAvatar: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  aiSenderLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  aiMessageText: {
-    fontSize: 15,
-    lineHeight: 24,
-  },
-  aiActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 16,
-    marginTop: 10,
-  },
-  aiActionBtn: {
-    padding: 4,
-  },
-  aiThinkingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginVertical: 10,
-  },
-  thinkingDots: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  thinkingText: {
-    fontSize: 13,
-  },
-  attachedImage: {
-    width: 220,
-    height: 150,
-    borderRadius: 12,
-    marginBottom: 8,
-  },
-  aiGeneratedImage: {
-    width: '100%',
-    height: 220,
-    borderRadius: 12,
-    marginVertical: 10,
-  },
-  fileAttachmentBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    gap: 5,
     paddingVertical: 4,
-    marginBottom: 6,
+    paddingHorizontal: 10,
+    borderRadius: 12,
   },
-  fileAttachmentText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-
-  // Floating Input Pill
-  bottomBarContainer: {
-    paddingHorizontal: 12,
-    paddingBottom: Platform.OS === 'ios' ? 8 : 12,
-    paddingTop: 4,
-  },
-  floatingInputPill: {
+  branchPillText: { fontSize: 12, fontWeight: '700' },
+  quickToolChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 28,
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+  },
+  quickToolText: { fontSize: 11.5, fontWeight: '600' },
+  statusBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+  },
+  statusBannerText: { fontSize: 12, fontWeight: '600', flex: 1 },
+  chatStream: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 24 },
+  chatStreamEmpty: { flexGrow: 1, justifyContent: 'center' },
+  emptyWrap: { alignItems: 'center', paddingHorizontal: 10 },
+  emptyCircle: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     borderWidth: 1,
-    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: { fontSize: 21, fontWeight: '700', textAlign: 'center', marginBottom: 4 },
+  emptySub: { fontSize: 13, textAlign: 'center', marginBottom: 18, lineHeight: 19 },
+  suggestionGrid: { width: '100%', gap: 10 },
+  suggestionCard: { padding: 14, borderRadius: 14, borderWidth: 1 },
+  suggestionTitle: { fontSize: 14, fontWeight: '700', flex: 1, marginRight: 8 },
+  branchTag: { fontSize: 10, fontWeight: '700', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 8, overflow: 'hidden' },
+  suggestionDesc: { fontSize: 12, lineHeight: 17 },
+  userRow: { flexDirection: 'row', justifyContent: 'flex-end', marginVertical: 8 },
+  userBubble: { maxWidth: '84%', paddingVertical: 10, paddingHorizontal: 15, borderRadius: 18 },
+  userMsgText: { fontSize: 15, lineHeight: 22 },
+  attachedImg: { width: 220, height: 150, borderRadius: 12, marginBottom: 8 },
+  fileBadge: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  fileBadgeText: { fontSize: 13, fontWeight: '600' },
+  aiRow: { marginVertical: 10, alignItems: 'flex-start' },
+  aiHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  aiAvatar: { width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  aiSender: { fontSize: 12, fontWeight: '600' },
+  aiMsgText: { fontSize: 15, lineHeight: 23 },
+  aiImage: { width: '100%', height: 220, borderRadius: 12, marginVertical: 8 },
+  aiActionRow: { flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 10 },
+  aiActionBtn: { padding: 4 },
+  retryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    minHeight: 52,
+    borderRadius: 14,
+    borderWidth: 1,
   },
-  inputPlusBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: 10 },
+  scrollBottomFab: {
+    position: 'absolute',
+    right: 16,
+    bottom: 12,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  floatingTextInput: {
-    flex: 1,
-    fontSize: 15,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    maxHeight: 110,
-  },
-  circularSendBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 2,
-  },
-  circularSendBtnDisabled: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 2,
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
   },
   previewPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginHorizontal: 16,
+    marginHorizontal: 14,
     marginBottom: 6,
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -2334,239 +1431,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignSelf: 'flex-start',
   },
-  previewPillText: {
-    fontSize: 12,
-    maxWidth: 200,
-  },
-
-  // Drawer
-  drawerBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    flexDirection: 'row',
-  },
-  drawerOutsideTouch: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
-  },
-  drawerPanel: {
-    width: SCREEN_WIDTH * 0.78,
-    maxWidth: 320,
-    height: '100%',
-    paddingTop: Platform.OS === 'ios' ? 48 : (SAFE_STATUS_BAR_HEIGHT + 10),
-  },
-  drawerTop: {
+  previewPillText: { fontSize: 12, maxWidth: 220 },
+  bottomBar: { paddingHorizontal: 12, paddingBottom: Platform.OS === 'ios' ? 16 : 12, paddingTop: 4 },
+  inputPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingBottom: 14,
-  },
-  newChatDrawerBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    marginRight: 10,
-  },
-  newChatDrawerText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  drawerQuickBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    gap: 8,
-  },
-  drawerQuickText: {
-    flex: 1,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  drawerSectionLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    paddingHorizontal: 18,
-    marginTop: 10,
-    marginBottom: 8,
-    letterSpacing: 0.5,
-  },
-  drawerChatItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    marginHorizontal: 10,
-    marginVertical: 2,
-    borderRadius: 10,
-  },
-  drawerChatTitle: {
-    fontSize: 13,
-    flex: 1,
-  },
-  drawerBottomSection: {
-    borderTopWidth: 1,
-    padding: 16,
-  },
-  drawerUserRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  drawerAvatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  drawerUserName: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-
-  // Bottom Sheets
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
-  },
-  bottomSheetCard: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 20,
-    paddingBottom: Platform.OS === 'ios' ? 36 : 24,
-  },
-  sheetHandle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#666',
-    alignSelf: 'center',
-    marginBottom: 16,
-  },
-  sheetTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  sheetDesc: {
-    fontSize: 13,
-    marginBottom: 14,
-    lineHeight: 18,
-  },
-  modelRowItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    marginBottom: 4,
-  },
-  modelRowIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modelRowName: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  disciplineRowItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    marginBottom: 4,
-  },
-  disciplineRowName: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  toolActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 0.5,
-    borderBottomColor: 'rgba(150,150,150,0.2)',
-  },
-  toolActionIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  toolActionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  calcResultBox: {
-    padding: 12,
-    borderRadius: 12,
-    marginTop: 12,
-  },
-
-  // Modals
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  modalBox: {
-    width: '100%',
-    borderRadius: 20,
-    padding: 22,
-  },
-  modalHeader: {
-    fontSize: 18,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  modalSub: {
-    fontSize: 13,
-    marginBottom: 16,
-  },
-  presetChipWrap: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 20,
-  },
-  presetChipBtn: {
+    borderRadius: 26,
+    borderWidth: 1,
+    paddingHorizontal: 8,
     paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 16,
+    minHeight: 50,
   },
-  presetChipText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  modalBtnRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 12,
-  },
-  modalSecondaryBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  modalPrimaryBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    borderRadius: 20,
-  },
+  inputPlusBtn: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
+  textInput: { flex: 1, fontSize: 15, paddingHorizontal: 8, paddingVertical: 6, maxHeight: 110 },
+  sendBtn: { width: 34, height: 34, borderRadius: 17, justifyContent: 'center', alignItems: 'center', marginRight: 2 },
+  langBadgeBtn: { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14, marginRight: 2 },
 });

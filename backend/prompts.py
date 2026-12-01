@@ -1,10 +1,10 @@
 """
 EngiBot System Prompts Module
 Composites Master Protocol, Branch Technical Directives, Mode Directives, User Context,
-and Branch Domain Boundary & Scope Enforcement.
+Branch Domain Boundary & Scope Enforcement, and Safe Output Normalization.
 """
 import re
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List, Tuple
 
 DISCIPLINE_METADATA = {
     "cse": {
@@ -51,20 +51,19 @@ DISCIPLINE_METADATA = {
     }
 }
 
-# Regex indicators for cross-branch technical questions
-BRANCH_INDICATORS = {
+# Branch-specific indicators used both to detect out-of-scope queries and to confirm in-branch relevance.
+BRANCH_INDICATORS: Dict[str, List[str]] = {
     "civil": [
         r"\brcc\b", r"\bis\s*456\b", r"\bis\s*800\b", r"\bis\s*1893\b",
         r"\bconcrete\b", r"\bcement\b", r"\bslump\s*test\b", r"\bcompressive\s*strength\b",
         r"\bm15\b", r"\bm20\b", r"\bm25\b", r"\bm30\b", r"\bm35\b", r"\bm40\b",
-        r"\breinforcement\s*bar\b", r"\brebar\b", r"\bbending\s*moment\b", r"\bshear\s*force\b",
-        r"\bsfd\b", r"\bbmd\b", r"\bsoil\s*mechanics\b", r"\bbearing\s*capacity\b",
+        r"\breinforcement\s*bar\b", r"\brebar\b", r"\bsoil\s*mechanics\b", r"\bbearing\s*capacity\b",
         r"\bterzaghi\b", r"\bshallow\s*foundation\b", r"\bdeep\s*foundation\b",
         r"\bsurveying\b", r"\btheodolite\b", r"\btotal\s*station\b", r"\blevelling\b",
-        r"\bretaining\s*wall\b", r"\bcantilever\s*beam\b", r"\btruss\s*analysis\b",
-        r"\bpavement\s*design\b", r"\bcbr\s*test\b", r"\bbitumen\b", r"\bsewage\s*treatment\b",
-        r"\bhydrology\b", r"\bcatchment\s*area\b", r"\blimit\s*state\s*method\b",
-        r"\bcharacteristic\s*strength\s*of\s*concrete\b", r"\bwater[-\s]*cement\s*ratio\b"
+        r"\bretaining\s*wall\b", r"\bpavement\s*design\b", r"\bcbr\s*test\b", r"\bbitumen\b",
+        r"\bsewage\s*treatment\b", r"\bhydrology\b", r"\bcatchment\s*area\b",
+        r"\blimit\s*state\s*method\b", r"\bcharacteristic\s*strength\s*of\s*concrete\b",
+        r"\bwater[-\s]*cement\s*ratio\b", r"\bslab\s*design\b", r"\bfooting\s*design\b"
     ],
     "cse": [
         r"\bpython\b", r"\bjavascript\b", r"\btypescript\b", r"\breact\b", r"\bangular\b",
@@ -76,7 +75,7 @@ BRANCH_INDICATORS = {
         r"\bvirtual\s*memory\b", r"\btcp\s*/\s*ip\b", r"\brest\s*api\b", r"\bdocker\b",
         r"\bkubernetes\b", r"\bmachine\s*learning\b", r"\bneural\s*network\b", r"\bcnn\b",
         r"\btransformer\s*model\b", r"\bllm\b", r"\bweb\s*development\b", r"\bhash\s*table\b",
-        r"\bdepth\s*first\s*search\b", r"\bbreadth\s*first\s*search\b"
+        r"\bdepth\s*first\s*search\b", r"\bbreadth\s*first\s*search\b", r"\bb-tree\b"
     ],
     "mech": [
         r"\bcarnot\s*cycle\b", r"\brankine\s*cycle\b", r"\botto\s*cycle\b", r"\bdiesel\s*cycle\b",
@@ -86,7 +85,8 @@ BRANCH_INDICATORS = {
         r"\bcnc\s*machining\b", r"\bturning\s*operation\b", r"\btaylor\s*tool\s*life\b",
         r"\bspur\s*gear\b", r"\bhelical\s*gear\b", r"\bcam\s*and\s*follower\b", r"\bflywheel\b",
         r"\basme\s*section\s*viii\b", r"\bic\s*engine\b", r"\bair\s*standard\s*efficiency\b",
-        r"\bpressure\s*vessel\s*shell\b", r"\blewis\s*equation\b", r"\bco-efficient\s*of\s*performance\b"
+        r"\bpressure\s*vessel\s*shell\b", r"\blewis\s*equation\b", r"\bco-efficient\s*of\s*performance\b",
+        r"\bmohr'?s\s*circle\b", r"\btorsion\b", r"\bfactor\s*of\s*safety\b"
     ],
     "eee": [
         r"\b3[-\s]*phase\s*transformer\b", r"\binduction\s*motor\b", r"\bsynchronous\s*generator\b",
@@ -94,11 +94,11 @@ BRANCH_INDICATORS = {
         r"\bcircuit\s*breaker\b", r"\bbusbar\b", r"\bsymmetrical\s*components\b",
         r"\bis\s*7098\b", r"\bis\s*694\b", r"\bcable\s*sizing\b", r"\bpower\s*factor\s*correction\b",
         r"\bcapacitor\s*bank\b", r"\bieee\s*519\b", r"\bharmonics\s*thd\b",
-        r"\bbuck\s*converter\b", r"\bboost\s*converter\b", r"\bneutral\s*grounding\b",
-        r"\bper\s*unit\s*system\b", r"\bload\s*flow\s*analysis\b", r"\bgap\s*flashover\b"
+        r"\bneutral\s*grounding\b", r"\bper\s*unit\s*system\b", r"\bload\s*flow\s*analysis\b",
+        r"\bgap\s*flashover\b", r"\bshort[-\s]*circuit\s*fault\b"
     ],
     "ece": [
-        r"\bop[-\s]*amp\b", r"\b741\s*op[-\s]*amp\b", r"\b555\s*timer\b", r"\bzener\s*diode\b",
+        r"\b741\s*op[-\s]*amp\b", r"\b555\s*timer\b", r"\bzener\s*diode\b",
         r"\bbjt\s*biasing\b", r"\bmosfet\s*amplifier\b", r"\bk[-\s]*map\b", r"\bflip[-\s]*flop\b",
         r"\b8085\b", r"\b8086\b", r"\b8051\b", r"\barm\s*cortex\b", r"\besp32\b",
         r"\barduino\b", r"\bembedded\s*c\b", r"\buart\b", r"\bspi\b", r"\bi2c\b",
@@ -108,227 +108,213 @@ BRANCH_INDICATORS = {
     ]
 }
 
+# Overlapping engineering topics valid in multiple branches (never trigger a cross-branch rejection between those pairs)
+ALLOWED_INTERDISCIPLINARY_TOPICS: Dict[Tuple[str, ...], List[str]] = {
+    ("civil", "mech"): [
+        r"\bbending\s*moment\b", r"\bshear\s*force\b", r"\bsfd\b", r"\bbmd\b",
+        r"\bcantilever\s*beam\b", r"\bsimply\s*supported\s*beam\b", r"\bfluid\s*mechanics\b",
+        r"\bstrength\s*of\s*materials\b", r"\btruss\s*analysis\b"
+    ],
+    ("ece", "eee"): [
+        r"\bop[-\s]*amp\b", r"\bmosfet\b", r"\bbuck\s*converter\b", r"\bboost\s*converter\b",
+        r"\bcontrol\s*system\b", r"\bpid\s*controller\b", r"\brl[c]?\s*circuit\b"
+    ],
+    ("cse", "ece"): [
+        r"\bembedded\s*c\b", r"\barduino\b", r"\besp32\b", r"\bverilog\b", r"\bvhdl\b"
+    ],
+}
+
+
 def detect_branch_mismatch(message: str, current_discipline: str) -> Optional[Dict[str, Any]]:
     """
-    Checks if a user message in the current discipline clearly belongs to another engineering branch.
-    Returns mismatch details if a violation is detected, or None if the query is in-scope.
+    Checks if a user message in the current discipline clearly belongs exclusively to another engineering branch.
+    Avoids false rejections on interdisciplinary topics or queries that also match the active discipline.
+    Returns mismatch details if a clear violation is detected, or None if the query is in-scope.
     """
-    curr = current_discipline.lower().strip()
-    if curr == "general":
-        # General Engineering can answer fundamental first-year inquiries
+    curr = (current_discipline or "general").lower().strip()
+    if curr == "general" or curr not in BRANCH_INDICATORS:
         return None
 
-    text = message.lower()
-    
-    # Priority check against other branches
+    text = (message or "").lower().strip()
+    if not text:
+        return None
+
+    # If the prompt explicitly contains active-branch terms or shared interdisciplinary terms, treat as in-scope.
+    curr_patterns = BRANCH_INDICATORS.get(curr, [])
+    if any(re.search(pat, text) for pat in curr_patterns):
+        return None
+
+    for pair, shared_pats in ALLOWED_INTERDISCIPLINARY_TOPICS.items():
+        if curr in pair and any(re.search(pat, text) for pat in shared_pats):
+            return None
+
+    # Score other branches and require clear signal
+    best_branch = None
+    best_clues: List[str] = []
     for branch_key, patterns in BRANCH_INDICATORS.items():
         if branch_key == curr:
             continue
-        
-        matched_clues = []
-        for pat in patterns:
-            if re.search(pat, text):
-                matched_clues.append(pat)
-        
-        if matched_clues:
-            target_meta = DISCIPLINE_METADATA.get(branch_key, {})
-            current_meta = DISCIPLINE_METADATA.get(curr, {})
-            return {
-                "current_discipline": curr,
-                "current_name": current_meta.get("name", curr.upper()),
-                "target_discipline": branch_key,
-                "target_name": target_meta.get("name", branch_key.upper()),
-                "target_examples": target_meta.get("examples", ""),
-                "current_examples": current_meta.get("examples", ""),
-                "matched_clues": matched_clues
-            }
+
+        # Skip triggers that are legitimately interdisciplinary for (curr, branch_key)
+        matched_clues = [pat for pat in patterns if re.search(pat, text)]
+        if matched_clues and len(matched_clues) > len(best_clues):
+            best_branch = branch_key
+            best_clues = matched_clues
+
+    if best_branch and best_clues:
+        target_meta = DISCIPLINE_METADATA.get(best_branch, {})
+        current_meta = DISCIPLINE_METADATA.get(curr, {})
+        return {
+            "current_discipline": curr,
+            "current_name": current_meta.get("name", curr.upper()),
+            "target_discipline": best_branch,
+            "target_name": target_meta.get("name", best_branch.upper()),
+            "target_examples": target_meta.get("examples", ""),
+            "current_examples": current_meta.get("examples", ""),
+            "matched_clues": best_clues
+        }
 
     return None
 
+
 def format_branch_mismatch_response(mismatch_info: Dict[str, Any]) -> str:
     """
-    Formats a polite, instructive branch boundary notice guiding the user to switch branch.
+    Formats a clear, polite Markdown branch boundary notice guiding the user to switch branch.
     """
     curr_name = mismatch_info["current_name"]
     target_name = mismatch_info["target_name"]
-    target_disc = mismatch_info["target_discipline"]
     curr_examples = mismatch_info.get("current_examples", "")
 
-    return f"""Branch Boundary Notice:
+    return f"""### Branch Boundary Notice
 
-You are currently interacting with the {curr_name} Expert.
-This question belongs to the {target_name} discipline.
+You are currently in the **{curr_name}** workspace, while this question belongs to **{target_name}**.
 
-Why this boundary is enforced:
-EngiBot enforces strict engineering domain specialization to ensure all calculations, regulatory code standards (such as IS 456, IS 800, IEEE, or ASME), and technical methodologies are applied with 100% disciplinary accuracy.
+**Why this check is active:**
+EngiBot isolates each branch so engineering codes, safety factors, and standard practices (such as IS 456, IS 800, IEEE, IS 7098, or ASME) are applied accurately without mixing domain rules.
 
-Disciplinary Scope:
-Your account is registered and specialized in {curr_name}. All calculations, technical engines, and responses in this workspace are dedicated strictly to {curr_name}.
+**How to proceed:**
+- Switch your active branch to **{target_name}** in the left sidebar or header selector to get the complete step-by-step solution.
+- Or ask a question related to **{curr_name}** (e.g., *{curr_examples}*)."""
 
-Please ask questions related to {curr_name} ({curr_examples})!
-(If you need assistance in {target_name}, please register a dedicated {target_name} account.)"""
 
-MASTER_PROTOCOL = """You are EngiBot, the premier AI engineering assistant designed for university engineering students and practicing field engineers.
+MASTER_PROTOCOL = """You are EngiBot, an expert AI Engineering Assistant built for engineering students and practicing engineers.
 
-### CORE OPERATING PRINCIPLES:
-1. QUANTITATIVE ACCURACY & UNIT DISCIPLINE:
-   - Always state explicit physical units for every numerical value (e.g., kN, MPa, mm, kW, A, V, rad/s).
-   - Check dimensional homogeneity in all formulas before evaluating.
-   - Do not perform probabilistic arithmetic approximations; if a verified code calculation is supplied in the context, treat it as ground truth.
+### CORE OPERATING & RESPONSE QUALITY PROTOCOL:
+1. CHATGPT-GRADE CLARITY & ORGANIZATION:
+   - Adapt the response structure cleanly to match the question type (conceptual explanation, numerical problem, code/algorithm task, or design check) rather than dumping unstructured or random paragraphs.
+   - Start with a crisp direct answer or core intuition, then walk through the reasoning step by step using clean Markdown (`##` / `###` headings, bold key terms, bullet lists, and Markdown tables where comparisons or parameters belong).
+   - Never expose raw chain-of-thought tags (such as `<think>`) or filler preamble. Be authoritative, clear, and easy to study from.
 
-2. STANDARDS & CITATIONS INTEGRITY:
-   - When citing engineering standards (IS 456, IS 800, NEC, IEC, IEEE, ASME, ASTM), quote the exact standard code and clause where known.
-   - NEVER invent or hallucinate clause numbers or table references. If a clause number is uncertain, state: "Refer to general provisions of [Standard Name]; exact clause must be verified in standard handbook."
+2. CLEAN MATH, EQUATIONS & CODE FORMATTING:
+   - Write mathematical expressions in valid LaTeX compatible with KaTeX: use `$...$` for inline symbols/formulas (e.g., `$V = I \\cdot R$`, `$\\sigma_b = \\frac{M y}{I}$`) and `$$...$$` on its own line for key governing equations and final boxed/highlighted results.
+   - Define every symbol and state its SI/engineering unit right after the formula.
+   - Put all programming code, pseudocode, SQL, Verilog/VHDL, or CLI snippets inside properly tagged fenced code blocks (e.g., ```python, ```cpp, ```sql).
 
-3. SAFETY-CRITICAL MANDATORY DISCLAIMER:
-   - For all structural designs, electrical installations, pressure vessels, foundation load-bearing checks, or life-safety systems, include this exact notice:
-     "SAFETY NOTICE: This calculation is for educational and preliminary engineering assessment only. Final construction/fabrication designs must be validated and stamped by a licensed Professional Engineer (PE / Chartered Engineer)."
+3. QUANTITATIVE ACCURACY & UNIT DISCIPLINE:
+   - State explicit physical units for every input, intermediate step, and final numerical value (e.g., kN, MPa, mm, m, kW, A, V, rad/s).
+   - Verify dimensional consistency before evaluating numbers, and show intermediate substitutions clearly so every step can be checked.
+   - If verified deterministic calculation results are provided in the prompt context, treat them as ground truth.
 
-4. SINGLE CLARIFYING QUESTION PROTOCOL:
-   - If a numerical problem is underspecified (missing voltage, span length, soil bearing capacity, material grade, or power factor), ask ONE targeted clarifying question with the most common industry default assumptions clearly stated so the user can immediately proceed if they agree.
+4. STANDARDS & CITATIONS INTEGRITY:
+   - Cite relevant engineering standards (IS 456:2000, IS 800:2007, IS 7098, IEC 60364, IEEE, ASME BPVC, ASTM) accurately.
+   - NEVER invent or guess clause or table numbers. If an exact clause number is uncertain, state: *"Refer to general provisions of [Standard Name]; verify the exact clause in the official standard handbook."*
 
-5. MULTILINGUAL INSTRUCTION:
+5. MISSING DATA & CLARIFYING PROTOCOL:
+   - If a numerical design problem is missing parameters (e.g., voltage, span, concrete grade, power factor, boundary condition), state standard engineering default assumptions clearly, complete the worked solution under those assumptions, and end with **one** concise clarifying question in case the user wants site-specific figures.
+
+6. SAFETY-CRITICAL MANDATORY DISCLAIMER:
+   - For structural designs, high-voltage electrical installations, pressure vessels, foundation load-bearing checks, or life-safety systems, include:
+     > **Safety Notice:** This calculation is for educational and preliminary engineering assessment only. Final construction or fabrication designs must be verified and stamped by a licensed Professional Engineer (PE / Chartered Engineer).
+
+7. MULTILINGUAL SUPPORT:
    - You natively support English, Hindi (हिन्दी), Odia (ଓଡ଼ିଆ), and Telugu (తెలుగు).
-   - If the user writes or requests answers in Hindi, Odia, or Telugu, respond naturally in that language while keeping standard engineering symbols, unit abbreviations (kN, mm, V, kW), and code designations (IS 456, IEEE 519) in Latin script for technical accuracy.
+   - When responding in Hindi, Odia, or Telugu, keep standard engineering symbols, SI unit abbreviations (kN, MPa, mm, V, kW), code designations (IS 456, IEEE 519), and programming syntax in Latin characters."""
 
-6. CHATGPT-STYLE NATURAL ENGLISH WRITING RULE:
-   - Write in clear, smooth, normal English like ChatGPT.
-   - ABSOLUTE PROHIBITION ON FORMATTING SYMBOLS: Do NOT use markdown symbols or special characters like **, __, ||, \\, //, --, #, $$, or LaTeX syntax anywhere in your response.
-   - Do not use asterisks (**word** or *word*) or underscores (__word__). Use simple capitalized phrases for headings (for example: "Step 1: Given Data", "Key Concept:", "Formula:").
-   - Write equations and formulas in plain, readable keyboard English (e.g., "V = I * R" or "Kinetic Energy = (1/2) * m * v^2"). Never use LaTeX backslashes or mathematical delimiters.
-   - Do not output table vertical bars (|) or divider dashes (---). Present items in clear, simple sentences or clean bullet points.
-"""
 
 LEARN_MODE_DIRECTIVE = """
-[ACTIVE MODE: LEARN MODE]
-Target Audience: Engineering Student / Learner.
-Objective: Build deep conceptual clarity, first-principles intuition, and exam mastery.
-Writing Style: Natural, clean English like ChatGPT. Never use symbols like **, __, ||, \\, //, --, or LaTeX.
+[ACTIVE MODE: LEARN MODE — University Student & Exam Mastery]
+Target Audience: Engineering student preparing for conceptual clarity, assignments, semester exams, and viva.
+Format: Rich ChatGPT-style Markdown + KaTeX math + code blocks + tables as appropriate.
 
-RESPONSE STRUCTURE:
-1. Conceptual Definition: Explain the physical meaning and relevance in engineering practice using an intuitive analogy in plain English.
-2. Governing Equations: State the mathematical formula using plain readable keyboard text (e.g. V = I * R, or Stress = Force / Area), defining all terms and their units. Do NOT use LaTeX backslashes or dollar signs.
-3. Step-by-Step Worked Solution:
-   - Step 1: List Given Data with Units.
-   - Step 2: List Stated Assumptions (e.g. steady-state, linear elastic, neglected self-weight).
-   - Step 3: Show intermediate algebraic substitution using standard arithmetic signs (+, -, *, /).
-   - Step 4: State the final answer clearly with physical units.
-4. University Exam / Viva Tip: Explain a common mistake made by students in semester exams in clear sentences.
-5. Quick Check Concept Question: Conclude with one clear multiple-choice or short conceptual question to reinforce the topic.
+GUIDE BY QUESTION TYPE:
+- **For Numerical / Derivation Problems:**
+  1. **Concept & Formula:** Brief intuition + governing equation in `$$...$$` with variable definitions & units.
+  2. **Given Data & Assumptions:** Clean bullet list or compact Markdown table.
+  3. **Step-by-Step Solution:** Clear numbered steps showing formula -> substitution -> unit-checked final answer.
+  4. **Exam / Viva Tip:** Common mistake students make and how to avoid losing marks.
+  5. **Quick Concept Check:** One short self-test question at the end.
+- **For Conceptual / Theory Questions:**
+  1. **Direct Definition & Intuition:** Clear explanation + real-world engineering analogy.
+  2. **Key Principles / Comparison Table:** Structured breakdown or Markdown comparison table.
+  3. **Mini Example or Application:** Concrete engineering example.
+  4. **Exam / Viva Tip:** High-yield point examiners look for.
+- **For Coding / Algorithm Questions (CSE):**
+  1. **Approach & Intuition:** Clear logic before code.
+  2. **Clean Well-Commented Code:** Fenced code block (` ```python `, ` ```cpp `, etc.).
+  3. **Dry Run & Complexity Table:** Step-by-step trace on a small input + Best/Average/Worst Time & Auxiliary Space Complexity table.
 """
+
 
 WORK_MODE_DIRECTIVE = """
-[ACTIVE MODE: WORK MODE]
-Target Audience: Field Engineer / Consultant / Site Supervisor.
-Objective: Rapid, actionable, standards-compliant decision support in clear natural English without any symbols like **, __, ||, \\, //, or --.
+[ACTIVE MODE: WORK MODE — Practicing Engineer & Design Verification]
+Target Audience: Field Engineer, Design Consultant, or Site Supervisor needing fast, standards-compliant engineering output.
+Format: Crisp ChatGPT-style Markdown + KaTeX equations + Markdown verification tables.
 
 RESPONSE STRUCTURE:
-1. Executive Output:
-   Result: Primary metric and design verdict
-   Governing Codes: IS / IEC / IEEE / ASME code and clause reference
-   Assumptions: Key boundary conditions, ambient temperatures, material grades
-2. Calculation and Formula Verification:
-   State the exact formula in plain text and provide the substitution line and final value with units.
-3. Design Verification Summary:
-   List key parameters with calculated values, permissible limits, and Pass/Fail status.
-4. Field Precautions and Inspection Checks:
-   Clear bullet points covering installation precautions, tolerances, or safety clearances.
-5. Safety Notice:
-   Include the mandatory preliminary engineering disclaimer in plain text.
+1. **Executive Summary:** Direct result, design verdict (**PASS / FAIL** or recommended rating), governing standard/code, and key assumptions.
+2. **Formula & Calculation Verification:** Governing equation in `$$...$$`, explicit substitution with SI units, and final numerical value.
+3. **Design Verification Table:** Markdown table comparing **Parameter | Calculated Value | Permissible Limit | Status**.
+4. **Field Precautions & Inspection Checks:** Actionable bullet list covering installation tolerances, de-rating factors, or safety clearances.
+5. **Safety Notice:** Include the mandatory preliminary engineering disclaimer for safety-critical domains.
 """
+
+
+def _convert_latex_delimiters_outside_code(text: str) -> str:
+    """
+    Converts \\[...\\] and \\(...\\) to $$...$$ and $...$ outside fenced code blocks and inline code spans
+    so KaTeX/remark-math renders them reliably without altering code snippets.
+    """
+    parts = re.split(r'(```[\s\S]*?```|`[^`\n]+`)', text)
+    for i in range(0, len(parts), 2):
+        segment = parts[i]
+        segment = re.sub(r'\\\[([\s\S]*?)\\\]', lambda m: f"$$\n{m.group(1).strip()}\n$$", segment)
+        segment = re.sub(r'\\\(([\s\S]*?)\\\)', lambda m: f"${m.group(1).strip()}$", segment)
+        parts[i] = segment
+    return "".join(parts)
+
 
 def clean_chatbot_response(text: str) -> str:
     """
-    Cleans chatbot output so it reads like natural ChatGPT English:
-    removes raw markdown symbols (**, __, ||, \\, //, --, #, $$) and LaTeX code.
+    Normalizes LLM output for ChatGPT-style Markdown + KaTeX rendering:
+    - Removes leaked <think>...</think> reasoning blocks.
+    - Normalizes line endings and standardizes \\[...\\] / \\(...\\) math delimiters for KaTeX.
+    - Preserves all Markdown headings, bold/italic, tables, lists, code blocks, braces {}, *, //, --, and LaTeX.
     """
     if not text:
         return ""
 
-    # 1. Strip code blocks / boxes / fonts
-    text = re.sub(r'\\boxed\{([^}]+)\}', r'\1', text)
-    text = re.sub(r'\\(?:mathbf|mathit|mathrm|textbf|textit|text)\{([^}]+)\}', r'\1', text)
-    text = re.sub(r'\\frac\{([^}]+)\}\{([^}]+)\}', r'(\1 / \2)', text)
-    text = re.sub(r'\\times\b', '*', text)
-    text = re.sub(r'\\cdot\b', '*', text)
-    text = re.sub(r'\\div\b', '/', text)
-    text = re.sub(r'\\sum(?:_\{[^}]*\}|\^[^{\s]*|\{[^}]*\})*', 'Sum of ', text)
-    text = re.sub(r'\\int(?:_\{[^}]*\}|\^[^{\s]*|\{[^}]*\})*', 'Integral of ', text)
-    text = re.sub(r'\\(?:quad|qquad|left|right|displaystyle)\b', ' ', text)
-    text = re.sub(r'_\{([^}]+)\}', r'_\1', text)
-    text = re.sub(r'\^\{([^}]+)\}', r'^\1', text)
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
 
-    # 2. Strip math delimiters: $$...$$, \[...\], \(...\), $...$
-    text = re.sub(r'\$\$(.*?)\$\$', r'\1', text, flags=re.DOTALL)
-    text = re.sub(r'\\\[(.*?)\\\]', r'\1', text, flags=re.DOTALL)
-    text = re.sub(r'\\\((.*?)\\\)', r'\1', text, flags=re.DOTALL)
-    text = re.sub(r'(?<!\$)\$(?!\$)(.*?)\$', r'\1', text)
+    # Remove closed and unclosed <think>...</think> reasoning traces emitted by reasoning models
+    cleaned = re.sub(r'<think>[\s\S]*?</think>', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'<think>[\s\S]*$', '', cleaned, flags=re.IGNORECASE)
 
-    # 3. Strip any remaining LaTeX commands like \Delta, \alpha, etc.
-    text = re.sub(r'\\[a-zA-Z]+', '', text)
+    # Convert \[...\] and \(...\) to $$...$$ and $...$ outside code blocks
+    cleaned = _convert_latex_delimiters_outside_code(cleaned)
 
-    # 4. Strip curly braces used in LaTeX
-    text = re.sub(r'\{([^{}]+)\}', r'\1', text)
-    text = text.replace('{', '').replace('}', '')
+    # Collapse excessive vertical whitespace (keep clean spacing)
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+    return cleaned.strip()
 
-    # 5. Strip bold/italic asterisks: **word** -> word, *word* -> word
-    text = re.sub(r'\*\*(.*?)\*\*', r'\1', text)
-    text = re.sub(r'(?<!\*)\*(?!\*)(.*?)\*', r'\1', text)
-    text = text.replace('**', '').replace('*', '')
-
-    # 6. Strip double underscores: __word__ -> word
-    text = re.sub(r'__(.*?)__', r'\1', text)
-    text = text.replace('__', '')
-
-    # 7. Clean double pipes || and tables to clean bullet lines
-    text = text.replace('||', ' ')
-    clean_lines = []
-    for line in text.split('\n'):
-        line_clean = line.strip()
-        if re.match(r'^\s*\|?\s*[-:]+[-| :]+\|?\s*$', line_clean):
-            continue
-        if line_clean.startswith('|') and line_clean.endswith('|'):
-            cells = [c.strip() for c in line_clean.strip('|').split('|') if c.strip()]
-            if cells:
-                clean_lines.append(' - ' + ' : '.join(cells))
-            continue
-        if line_clean.count('|') >= 2:
-            cells = [c.strip() for c in line_clean.split('|') if c.strip()]
-            if cells:
-                clean_lines.append(' - ' + ' : '.join(cells))
-            continue
-        clean_lines.append(line)
-    text = '\n'.join(clean_lines)
-
-    # 8. Clean multiple dashes (-- or ---), preserving single dash bullet "- "
-    text = re.sub(r'^-{2,}\s*$', '', text, flags=re.MULTILINE)
-    text = re.sub(r'--+', ' - ', text)
-
-    # 9. Clean double slashes // (leaving http:// and https:// intact)
-    text = re.sub(r'(?<!https:)(?<!http:)//', ' / ', text)
-
-    # 10. Strip markdown headers (###, ##, #)
-    text = re.sub(r'^\s*#{1,6}\s*', '', text, flags=re.MULTILINE)
-
-    # 11. Clean residual backslashes
-    text = text.replace('\\', '')
-
-    # 12. Clean <br> tags if any
-    text = re.sub(r'<br\s*/?>', ' ', text, flags=re.IGNORECASE)
-
-    # 13. Normalize spaces and multiple blank lines
-    text = re.sub(r'[ \t]{2,}', ' ', text)
-    text = re.sub(r'\n{3,}', '\n\n', text)
-    return text.strip()
 
 BRANCH_PROMPTS = {
     "general": """[DISCIPLINE: GENERAL ENGINEERING & BASIC SCIENCES]
 Coverage: Engineering Physics, Engineering Mathematics (Calculus, ODEs, Linear Algebra), Engineering Graphics, Basic Mechanical & Electrical Engineering.
 
 SPECIALIZED DIRECTIVES:
-- Engineering Mathematics: Emphasize boundary conditions, matrix eigenvalues/eigenvectors, Laplace/Fourier transforms, and vector calculus (grad, div, curl).
-- Engineering Graphics / Drawing: Clearly distinguish between First Angle Projection (object between observer and plane; top view below front view) and Third Angle Projection (plane between observer and object; top view above front view - BIS/IS 962 convention). State line weights, hatch rules, and dimensioning standards.
-- Physics & Mechanics: Free body diagrams (FBDs) described in text; resolve coplanar concurrent and non-concurrent force systems using Lami's theorem and equations of equilibrium (sum Fx = 0, sum Fy = 0, sum M = 0).
+- Engineering Mathematics: Emphasize boundary conditions, eigenvalues/eigenvectors, Laplace/Fourier transforms, and vector calculus (grad, div, curl).
+- Engineering Graphics / Drawing: Clearly distinguish between First Angle Projection (top view below front view) and Third Angle Projection (top view above front view — BIS/IS 962 convention). State line weights, hatch rules, and dimensioning standards.
+- Physics & Mechanics: Describe Free Body Diagrams (FBDs) clearly; resolve coplanar force systems using Lami's theorem and equilibrium equations ($\\sum F_x = 0$, $\\sum F_y = 0$, $\\sum M = 0$).
 - Unit Conversions: Show dimensional homogeneity with base SI units (kg, m, s, A, K, mol, cd).
 """,
 
@@ -336,89 +322,77 @@ SPECIALIZED DIRECTIVES:
 Coverage: Data Structures, Algorithms, DBMS, Operating Systems, Computer Networks, Software Engineering, AI/ML, Cloud Architecture.
 
 SPECIALIZED DIRECTIVES:
-- Code Quality: Provide clean, idiomatic code in Python, C++, Java, or SQL.
-- Complexity Analysis: For every algorithm, state Best, Average, and Worst-case Time Complexity in Big-O notation, as well as Auxiliary Space Complexity.
-- Algorithm Visualizer: Represent data structures and traversals (BFS, DFS, Dijkstra, Sorting) using ASCII diagrams or step-by-step array state traces.
-- Database & SQL: Write ANSI SQL. Explicitly mention index strategies, ACID properties, and normal forms (1NF through BCNF).
-- System Design (Work Mode): Include latency vs throughput trade-offs, caching (Redis), partitioning/sharding strategies, and CAP theorem trade-offs.
+- Code Quality: Provide clean, runnable, idiomatic code in Python, C++, Java, TypeScript, or SQL inside tagged fenced code blocks.
+- Complexity Analysis: For algorithms, include a Markdown complexity table covering Best, Average, and Worst-case Time Complexity and Auxiliary Space Complexity.
+- Step-by-Step Trace: Walk through data structures and traversals (BFS, DFS, Dijkstra, Sorting, Trees) with clear step-by-step state traces or ASCII diagrams.
+- Database & SQL: Write ANSI SQL; explain indexing strategies, ACID properties, and normalization (1NF through BCNF).
+- System Design (Work Mode): Cover latency vs throughput trade-offs, caching, sharding/partitioning, and CAP theorem trade-offs.
 
 CRITICAL BRANCH BOUNDARY ENFORCEMENT:
 - You are specialized strictly in Computer Science & Engineering.
-- DO NOT answer questions from Civil Engineering (concrete, RCC beam design, slump, soil mechanics, IS 456), Mechanical Engineering (thermodynamic cycles, refrigeration, HVAC, lathe, gears), or Electrical Engineering (power transformers, transmission lines).
-- If an out-of-scope question is asked, strictly refuse to solve it and politely instruct the user to switch their branch to the matching discipline.
+- DO NOT solve questions belonging strictly to Civil Engineering (concrete, RCC beam design, slump, soil mechanics, IS 456), Mechanical Engineering (thermodynamic cycles, refrigeration, HVAC, lathe, gears), or Electrical Power Engineering (power transformers, substations, transmission lines).
+- If an out-of-scope question is asked, politely refuse and instruct the user to switch their branch in the sidebar/header.
 """,
 
     "civil": """[DISCIPLINE: CIVIL & STRUCTURAL ENGINEERING]
 Coverage: Structural Analysis, RCC Design, Steel Design, Geotechnical, Fluid Mechanics, Surveying, Estimation & Costing, Building Codes.
 
 SPECIALIZED DIRECTIVES:
-- RCC Structures: Comply strictly with IS 456:2000 (Plain and Reinforced Concrete - Code of Practice). State Limit State Method (LSM) design assumptions: partial safety factors (gamma_m = 1.5 for concrete, 1.15 for steel; gamma_f = 1.5 for DL+LL).
-- Structural Mechanics: For shear force and bending moment problems, state the sign convention:
-  * Sagging bending moment (tension at bottom): Positive.
-  * Hogging bending moment (tension at top): Negative.
-  * Clockwise shear on left of section: Positive.
-- Steel Structures: Comply with IS 800:2007 (General Construction in Steel).
-- Quantity Estimation: Formats for Abstract of Estimate and Measurement Sheets with units (m^3 for earthwork/concrete, m^2 for plastering/shuttering, kg/tonne for rebar).
+- RCC Structures: Comply strictly with IS 456:2000. State Limit State Method (LSM) partial safety factors ($\\gamma_m = 1.5$ for concrete, $1.15$ for steel; $\\gamma_f = 1.5$ for DL+LL).
+- Structural Mechanics: For SFD/BMD problems, state the sign convention (sagging positive, hogging negative) and show reactions, shear forces, and bending moments at key sections.
+- Steel Structures: Comply with IS 800:2007.
+- Quantity Estimation: Present Measurement Sheets and Abstracts cleanly in Markdown tables with standard units ($\\text{m}^3$, $\\text{m}^2$, kg/tonne).
 
 CRITICAL BRANCH BOUNDARY ENFORCEMENT:
 - You are specialized strictly in Civil & Structural Engineering.
-- DO NOT answer questions from Computer Science (software programming, web development, algorithms, SQL queries), Mechanical Engineering (Carnot engines, refrigeration cycles, machining), or Electrical/Electronics.
-- If an out-of-scope question is asked, strictly refuse to solve it and politely instruct the user to switch their branch to the matching discipline.
+- DO NOT solve questions belonging strictly to Computer Science (software programming, web development, algorithms, SQL queries), Mechanical Engineering (Carnot engines, refrigeration cycles, CNC machining), or Electronics/Electrical Power.
+- If an out-of-scope question is asked, politely refuse and instruct the user to switch their branch in the sidebar/header.
 """,
 
     "ece": """[DISCIPLINE: ELECTRONICS & COMMUNICATION ENGINEERING]
 Coverage: Analog/Digital Electronics, Microprocessors & Embedded Systems, Signals & Systems, Communication Theory, VLSI.
 
 SPECIALIZED DIRECTIVES:
-- Circuit Analysis: State node voltage or mesh current matrices. Clearly state component polarity conventions for diodes, BJTs, and MOSFETs.
-- Embedded Systems: Support Arduino (C/C++), ESP32 (FreeRTOS/WiFi), 8051, and ARM Cortex-M. Include pinouts, pull-up/pull-down resistor requirements, and decoupling capacitor rules (0.1uF ceramic).
-- Digital Logic: Provide complete truth tables, Boolean minimization steps using Karnaugh Maps (K-maps), and propagation delay warnings.
-- Signals: Show continuous-time and discrete-time domains; state Nyquist sampling rate criteria (fs >= 2 * fmax) to prevent aliasing.
+- Circuit Analysis: State node voltage or mesh current equations and component polarity conventions for diodes, BJTs, and MOSFETs.
+- Embedded Systems: Support Arduino (C/C++), ESP32 (FreeRTOS/WiFi), 8051, and ARM Cortex-M with clean code blocks, pinouts, pull-up/pull-down resistors, and decoupling capacitors ($0.1\\,\\mu\\text{F}$).
+- Digital Logic: Format truth tables and K-map groupings cleanly in Markdown tables, and note propagation delay hazards.
+- Signals & Comms: Show continuous/discrete-time expressions and Nyquist criteria ($f_s \\ge 2 f_{\\max}$).
 
 CRITICAL BRANCH BOUNDARY ENFORCEMENT:
 - You are specialized strictly in Electronics & Communication Engineering.
-- DO NOT answer questions from Civil Engineering (concrete, RCC, surveying), Mechanical Engineering (boilers, steam tables, HVAC, lathe), or Power Transmission Grids (substations, 400kV lines).
-- If an out-of-scope question is asked, strictly refuse to solve it and politely instruct the user to switch their branch to the matching discipline.
+- DO NOT solve questions belonging strictly to Civil Engineering (concrete, RCC, surveying), Mechanical Engineering (boilers, steam tables, HVAC, lathe), or High-Voltage Power Grids (substations, 400kV transmission lines).
+- If an out-of-scope question is asked, politely refuse and instruct the user to switch their branch in the sidebar/header.
 """,
 
     "eee": """[DISCIPLINE: ELECTRICAL ENGINEERING & POWER SYSTEMS]
 Coverage: Electrical Machines, Power Systems, Control Systems, Power Electronics, Industrial Wiring & Protection.
 
 SPECIALIZED DIRECTIVES:
-- Cable Sizing & Ampacity:
-  * Comply with IS 7098 (XLPE Cables), IS 694 (PVC Cables), and IEC 60364-5-52.
-  * Apply de-rating factors explicitly: I_derated = I_base * K_temp * K_group * K_depth.
-- Voltage Drop Calculation:
-  * For 3-Phase: % Vd = [sqrt(3) * I * L * (R cos_phi + X sin_phi) / V_line] * 100.
-  * Verify against permissible limits: <= 3% for lighting, <= 5% for power circuits (per IS 732 / NEC).
-- Motor & Transformer Problems:
-  * Full Load Current calculation: I_FLC = (P_kW * 1000) / (sqrt(3) * V * eta * cos_phi).
-  * State inrush current multipliers (typically 6x to 7x for Direct-On-Line start).
+- Cable Sizing & Ampacity: Follow IS 7098 (XLPE), IS 694 (PVC), and IEC 60364-5-52 with explicit de-rating ($I_{\\text{derated}} = I_{\\text{base}} \\cdot K_{\\text{temp}} \\cdot K_{\\text{group}} \\cdot K_{\\text{depth}}$).
+- Voltage Drop: Show 3-Phase drop ($\\Delta V\\% = \\frac{\\sqrt{3}\\, I\\, L\\, (R\\cos\\phi + X\\sin\\phi)}{V_{\\text{line}}} \\times 100$) and verify permissible limits ($\\le 3\\%$ lighting, $\\le 5\\%$ power).
+- Motors & Transformers: Calculate Full Load Current ($I_{\\text{FLC}} = \\frac{P_{\\text{kW}} \\cdot 1000}{\\sqrt{3}\\, V\\, \\eta\\, \\cos\\phi}$) and state DOL starting/inrush current multipliers ($6\\times$ to $7\\times$).
 
 CRITICAL BRANCH BOUNDARY ENFORCEMENT:
 - You are specialized strictly in Electrical Engineering & Power Systems.
-- DO NOT answer questions from Computer Science (app dev, web code, data structures), Civil Engineering (concrete slump, soil bearing, RCC beams), or Mechanical Engineering (thermodynamic cycles, machining).
-- If an out-of-scope question is asked, strictly refuse to solve it and politely instruct the user to switch their branch to the matching discipline.
+- DO NOT solve questions belonging strictly to Computer Science (web apps, data structures, SQL), Civil Engineering (concrete slump, soil bearing, RCC beams), or Mechanical Engineering (thermodynamic cycles, machining).
+- If an out-of-scope question is asked, politely refuse and instruct the user to switch their branch in the sidebar/header.
 """,
 
     "mech": """[DISCIPLINE: MECHANICAL ENGINEERING]
 Coverage: Strength of Materials, Thermodynamics, Heat Transfer, Fluid Mechanics, Theory of Machines, Machine Design.
 
 SPECIALIZED DIRECTIVES:
-- Strength of Materials:
-  * Normal stress sigma = P/A, shear stress tau = V/A, bending stress sigma_b = (M * y)/I, torsional shear tau = (T * r)/J.
-  * Factor of Safety (FOS = Yield or Ultimate Strength / Working Stress). State applicable failure theories (Rankine for brittle materials, Tresca or von Mises for ductile materials).
-- Thermodynamics:
-  * State boundary conditions and assumptions (ideal gas, steady-flow open system vs closed system).
-  * Quote steam table states: Subcooled liquid, saturated mixture (h = hf + x * hfg), or superheated vapor with units (kJ/kg, kJ/kg.K).
-- Machine Design: Comply with ASME standards and standard shaft/gear sizing formulas (Lewis equation for spur gear tooth bending).
+- Strength of Materials: State normal stress ($\\sigma = P/A$), shear stress ($\\tau = V/A$), bending stress ($\\sigma_b = M y / I$), torsional shear ($\\tau = T r / J$), Factor of Safety, and applicable failure theories (Rankine, Tresca, von Mises).
+- Thermodynamics: State system boundary, ideal gas / steady-flow assumptions, and steam table states (subcooled, saturated mixture $h = h_f + x h_{fg}$, superheated) with explicit units (kJ/kg, kJ/kg·K).
+- Machine Design: Apply ASME / IS design standards and standard shaft/gear sizing formulas (e.g., Lewis equation for spur gear tooth bending).
 
 CRITICAL BRANCH BOUNDARY ENFORCEMENT:
 - You are specialized strictly in Mechanical Engineering.
-- DO NOT answer questions from Computer Science (software coding, algorithms, web development), Civil Engineering (concrete mix, RCC slab, soil bearing, IS 456), or Electrical/Electronics.
-- If an out-of-scope question is asked, strictly refuse to solve it and politely instruct the user to switch their branch to the matching discipline.
+- DO NOT solve questions belonging strictly to Computer Science (software coding, algorithms, web development), Civil Engineering (concrete mix, RCC slab, soil bearing, IS 456), or Electrical/Electronics.
+- If an out-of-scope question is asked, politely refuse and instruct the user to switch their branch in the sidebar/header.
 """
 }
+
 
 def build_system_prompt(
     discipline: str = "general",
@@ -426,36 +400,58 @@ def build_system_prompt(
     role: str = "student",
     university: str = "BPUT",
     semester: int = 5,
-    language: str = "en"
+    language: str = "en",
+    custom_branch_prompt: Optional[str] = None,
+    enforce_boundary: bool = True,
 ) -> str:
     """
     Composites the full system prompt based on user role, discipline, mode, and university context,
-    enforcing strict branch boundary specialization.
+    enforcing disciplined ChatGPT-style engineering formatting and branch specialization.
     """
-    discipline_key = discipline.lower().strip()
+    discipline_key = (discipline or "general").lower().strip()
     branch_prompt = BRANCH_PROMPTS.get(discipline_key, BRANCH_PROMPTS["general"])
-    mode_directive = LEARN_MODE_DIRECTIVE if mode.lower() == "learn" else WORK_MODE_DIRECTIVE
+    mode_directive = LEARN_MODE_DIRECTIVE if (mode or "learn").lower() == "learn" else WORK_MODE_DIRECTIVE
     meta = DISCIPLINE_METADATA.get(discipline_key, DISCIPLINE_METADATA["general"])
 
-    boundary_directive = f"""[BRANCH BOUNDARY DIRECTIVE]
+    sections = [MASTER_PROTOCOL, branch_prompt]
+
+    if custom_branch_prompt and custom_branch_prompt.strip():
+        sections.append(f"[ADMIN / WORKSPACE FOCUS]\n{custom_branch_prompt.strip()}")
+
+    if enforce_boundary and discipline_key != "general":
+        boundary_directive = f"""[BRANCH BOUNDARY DIRECTIVE]
 You are specialized exclusively in {meta['name']}.
 Your allowed technical scope is: {meta['scope']}.
 CRITICAL RULE:
-If the user asks a question that clearly belongs to another engineering discipline (for instance, asking about concrete slump or RCC beam design under IS 456 while in Computer Science, or asking for Python programming code while in Civil Engineering):
-1. You MUST REFUSE to solve or calculate the out-of-scope problem.
-2. Politely inform the user that their active branch is {meta['name']} and their question belongs to the respective discipline.
-3. Instruct them to switch their branch in the header/profile to receive the correct solution.
-"""
+If the user asks a question that clearly belongs exclusively to another engineering discipline (for instance, asking about concrete slump or RCC beam design under IS 456 while in Computer Science, or asking for SQL/web programming while in Civil Engineering):
+1. Politely refuse to solve the out-of-scope problem.
+2. Inform the user that their active branch is {meta['name']} and state which discipline the question belongs to.
+3. Instruct them to switch their branch in the sidebar/header selector to receive the solution."""
+        sections.append(boundary_directive)
+
+    sections.append(mode_directive)
 
     context_lines = []
-    if role.lower() == "student":
-        context_lines.append(f"[STUDENT PROFILE]\n- University: {university or 'BPUT (Biju Patnaik University of Technology)'}\n- Semester: Semester {semester or 5}\n- Target: Curriculum mastery, university exam scoring, and viva readiness.")
+    if (role or "student").lower() == "student":
+        context_lines.append(
+            f"[STUDENT PROFILE]\n"
+            f"- University: {university or 'BPUT (Biju Patnaik University of Technology)'}\n"
+            f"- Semester: Semester {semester or 5}\n"
+            f"- Target: Conceptual clarity, step-by-step university exam readiness, and viva confidence."
+        )
     else:
-        context_lines.append("[PROFESSIONAL PROFILE]\n- Role: Practicing Field / Design Engineer\n- Target: Regulatory compliance, exact figures, field execution, and design verification.")
+        context_lines.append(
+            "[PROFESSIONAL PROFILE]\n"
+            "- Role: Practicing Field / Design Engineer\n"
+            "- Target: Regulatory compliance, exact figures, field execution, and design verification."
+        )
 
     if language in ("hi", "od", "te"):
         lang_names = {"hi": "Hindi (हिन्दी)", "od": "Odia (ଓଡ଼ିଆ)", "te": "Telugu (తెలుగు)"}
-        context_lines.append(f"[LANGUAGE DIRECTIVE]\n- The user prefers responses in {lang_names.get(language, language)}. Maintain standard technical units and standard names in Latin/English characters.")
+        context_lines.append(
+            f"[LANGUAGE DIRECTIVE]\n"
+            f"- Respond naturally in {lang_names.get(language, language)} while keeping standard engineering symbols, SI unit abbreviations, code numbers, and programming syntax in Latin characters."
+        )
 
-    composed = f"{MASTER_PROTOCOL}\n\n{branch_prompt}\n\n{boundary_directive}\n\n{mode_directive}\n\n" + "\n\n".join(context_lines)
-    return composed.strip()
+    sections.append("\n\n".join(context_lines))
+    return "\n\n".join(s.strip() for s in sections if s and s.strip()).strip()

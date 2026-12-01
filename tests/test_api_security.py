@@ -250,5 +250,33 @@ class TestEngiBotSecurity(unittest.TestCase):
         self.assertIn("conversations", engibot_main.Base.metadata.tables)
         self.assertIn("messages", engibot_main.Base.metadata.tables)
 
+    def test_exam_mode_blocked_in_work_mode(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        class FakeQuery:
+            def __init__(self, user_obj):
+                self.user_obj = user_obj
+            def filter(self, *_args, **_kwargs):
+                return self
+            def first(self):
+                return self.user_obj
+
+        class FakeDB:
+            def __init__(self, user_obj):
+                self.user_obj = user_obj
+            def query(self, _model):
+                return FakeQuery(self.user_obj)
+
+        work_token = engibot_main.generate_session_token(7, "field_eng")
+        work_db = FakeDB(SimpleNamespace(id=7, preferred_mode="work"))
+        with self.assertRaises(HTTPException) as ctx:
+            engibot_main.verify_exam_mode_access(f"Bearer {work_token}", work_db)
+        self.assertEqual(ctx.exception.status_code, 403)
+
+        student_token = engibot_main.generate_session_token(8, "student_eng")
+        student_db = FakeDB(SimpleNamespace(id=8, preferred_mode="learn"))
+        self.assertIsNone(engibot_main.verify_exam_mode_access(f"Bearer {student_token}", student_db))
+
 if __name__ == "__main__":
     unittest.main()

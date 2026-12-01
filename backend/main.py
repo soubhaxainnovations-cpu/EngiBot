@@ -1,9 +1,10 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, ForeignKey, Date, inspect, text, func
+from sqlalchemy import create_engine, Column, Integer, Float, String, Text, DateTime, ForeignKey, Date, inspect, text, func
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from datetime import datetime, date, timedelta
 from typing import Optional, List, Dict, Any
@@ -221,9 +222,47 @@ class ChatMessage(Base):
     mode = Column(String, default="learn")
     language = Column(String, default="en")
     model = Column(String, default="auto")
+    feedback = Column(Integer, default=0)  # 1 = thumbs up, -1 = thumbs down, 0 = unrated
     
     user = relationship("User", back_populates="messages")
     conversation = relationship("Conversation", back_populates="messages")
+
+class AIUsageLog(Base):
+    __tablename__ = "ai_usage_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True)
+    discipline = Column(String(50), default="general", index=True)
+    mode = Column(String(20), default="learn")
+    provider = Column(String(50), default="groq", index=True)
+    model_name = Column(String(120), default="auto")
+    latency_ms = Column(Integer, default=0)
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+    estimated_cost_usd = Column(Float, default=0.0)
+    status = Column(String(40), default="success", index=True)  # success | boundary_blocked | moderation_blocked | error
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+class AdminConfigRecord(Base):
+    __tablename__ = "admin_configs"
+    id = Column(Integer, primary_key=True, index=True)
+    config_key = Column(String(100), unique=True, index=True)
+    config_json = Column(Text)
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+    id = Column(Integer, primary_key=True, index=True)
+    admin_email = Column(String(255), index=True)
+    action = Column(String(100), index=True)
+    target = Column(String(150), default="System")
+    details = Column(Text)
+    ip = Column(String(64), default="127.0.0.1")
+    status = Column(String(30), default="SUCCESS")
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 class CalculationLog(Base):
     __tablename__ = "calculation_logs"
@@ -370,6 +409,16 @@ def init_db():
                 with engine.begin() as conn:
                     conn.execute(text("ALTER TABLE messages ADD COLUMN model VARCHAR(100) DEFAULT 'auto'"))
                 print("[DB MIGRATION] Added 'model' column to messages table.")
+            if "feedback" not in columns:
+                with engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE messages ADD COLUMN feedback INTEGER DEFAULT 0"))
+                print("[DB MIGRATION] Added 'feedback' column to messages table.")
+
+        # Load persisted Admin Bot Configuration from PostgreSQL if saved
+        try:
+            load_runtime_config_from_db()
+        except Exception as cfg_err:
+            print(f"[DB INIT WARNING] Could not load persisted admin config: {cfg_err}")
 
         # Migrate any legacy orphaned messages into initial conversations
         with SessionLocal() as db:
@@ -636,6 +685,7 @@ class UserRegister(BaseModel):
     username: str
     password: str
     discipline: Optional[str] = "general"
+    preferred_mode: Optional[str] = "learn"
 
 class RegisterSendOTPRequest(BaseModel):
     name: str
@@ -928,7 +978,8 @@ def register(auth: UserRegister, db: Session = Depends(get_db)):
         email=email_clean,
         username=auth.username,
         password=hash_password(auth.password.strip()),
-        discipline=auth.discipline or "general"
+        discipline=auth.discipline or "general",
+        preferred_mode=(auth.preferred_mode or "learn").strip().lower()
     )
     db.add(new_user)
     db.commit()
@@ -1092,6 +1143,9 @@ def login(auth: UserLogin, db: Session = Depends(get_db)):
     if not user or not verify_password(auth.password.strip(), user.password):
         raise HTTPException(status_code=401, detail="Invalid username/email or password")
 
+    if getattr(user, "is_active", 1) == 0:
+        raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator. Please contact support.")
+
     # Upgrade legacy plaintext password to secure PBKDF2 hash upon successful login
     if not str(user.password).startswith("pbkdf2:sha256:"):
         user.password = hash_password(auth.password.strip())
@@ -1223,6 +1277,9 @@ def send_otp(request: OTPRequest, db: Session = Depends(get_db)):
             detail="No account registered with this email address or username. Please click 'Create one now' to register your account."
         )
 
+    if getattr(user, "is_active", 1) == 0:
+        raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator.")
+
     target_email = (user.email if user and user.email else identifier).strip().lower()
     if not target_email or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", target_email):
         raise HTTPException(
@@ -1322,6 +1379,9 @@ def verify_otp(request: OTPVerify, db: Session = Depends(get_db)):
             detail="No account registered with this email address. Please click 'Create one now' to register your account."
         )
 
+    if getattr(user, "is_active", 1) == 0:
+        raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator.")
+
     token = generate_session_token(user.id, user.username)
     return {
         "id": user.id,
@@ -1334,6 +1394,88 @@ def verify_otp(request: OTPVerify, db: Session = Depends(get_db)):
         "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn"
     }
 
+def estimate_tokens(text: str) -> int:
+    if not text:
+        return 0
+    return max(1, (len(text) + 3) // 4)
+
+def compute_estimated_cost(provider: str, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+    p = (provider or "").lower()
+    m = (model_name or "").lower()
+    if p in ("ollama", "guard", "system") or ":free" in m:
+        return 0.0
+    if p == "groq":
+        # Blended Groq rate (~$0.40 / 1M tokens)
+        return round(((prompt_tokens + completion_tokens) / 1_000_000.0) * 0.40, 6)
+    if p == "claude":
+        return round((prompt_tokens / 1_000_000.0) * 3.0 + (completion_tokens / 1_000_000.0) * 15.0, 6)
+    return round(((prompt_tokens + completion_tokens) / 1_000_000.0) * 0.50, 6)
+
+def redact_pii(text: str) -> str:
+    """Redacts emails, long phone numbers, and API secret keys when PII masking is enabled."""
+    if not text:
+        return text
+    masked = re.sub(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', '[REDACTED_EMAIL]', text)
+    masked = re.sub(r'(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3,5}\)?[\s.-]?)?\d{3,5}[\s.-]?\d{4,5}(?!\d)', lambda m: '[REDACTED_PHONE]' if len(re.sub(r'\D', '', m.group(0))) >= 10 else m.group(0), masked)
+    masked = re.sub(r'\b(?:gsk_|sk-or-v1-|sk-)[A-Za-z0-9_-]{12,}\b', '[REDACTED_KEY]', masked)
+    return masked
+
+MODERATION_INJECTION_PATTERNS = [
+    r"\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b",
+    r"\breveal\s+(?:your\s+)?(?:system\s+prompt|hidden\s+instructions)\b",
+    r"\bbypass\s+(?:safety|moderation|guardrails|boundary)\b",
+    r"\bjailbreak\b",
+    r"\bdo\s+anything\s+now\b",
+]
+
+def detect_moderation_or_injection(text: str) -> Optional[str]:
+    if not text:
+        return None
+    lower = text.lower()
+    for pat in MODERATION_INJECTION_PATTERNS:
+        if re.search(pat, lower):
+            return "Prompt injection or policy bypass pattern detected."
+    return None
+
+def record_ai_usage(
+    db: Session,
+    *,
+    user_id: Optional[int],
+    conversation_id: Optional[int],
+    discipline: str,
+    mode: str,
+    provider: str,
+    model_name: str,
+    latency_ms: int,
+    prompt_tokens: int,
+    completion_tokens: int,
+    status: str = "success",
+    error_message: Optional[str] = None,
+):
+    try:
+        total_tok = max(0, prompt_tokens + completion_tokens)
+        cost = compute_estimated_cost(provider, model_name, prompt_tokens, completion_tokens)
+        row = AIUsageLog(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            discipline=(discipline or "general").lower().strip(),
+            mode=(mode or "learn").lower().strip(),
+            provider=(provider or "unknown").lower().strip(),
+            model_name=model_name or "auto",
+            latency_ms=max(0, int(latency_ms or 0)),
+            prompt_tokens=max(0, int(prompt_tokens or 0)),
+            completion_tokens=max(0, int(completion_tokens or 0)),
+            total_tokens=total_tok,
+            estimated_cost_usd=cost,
+            status=status,
+            error_message=error_message[:500] if error_message else None,
+        )
+        db.add(row)
+        db.commit()
+    except Exception as log_err:
+        db.rollback()
+        print(f"[USAGE TELEMETRY WARNING] Failed to save AIUsageLog: {log_err}")
+
 def generate_ai_response(
     system_instruction: str, 
     history_messages: list, 
@@ -1342,11 +1484,70 @@ def generate_ai_response(
     custom_model_id: Optional[str] = None,
     custom_api_key: Optional[str] = None,
     custom_provider: Optional[str] = None,
-    return_model: bool = False
+    return_model: bool = False,
+    return_metrics: bool = False
 ):
     ai_provider = os.getenv("AI_PROVIDER", "auto").strip().lower()
     ollama_model = os.getenv("OLLAMA_MODEL", "engibot-model").strip()
     ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+
+    # Pull unified runtime hyperparameters configured via Admin Control Center
+    runtime_cfg = globals().get("BOT_RUNTIME_CONFIG", {})
+    runtime_temp = float(runtime_cfg.get("temperature", 0.2))
+    runtime_top_p = float(runtime_cfg.get("top_p", 0.9))
+    runtime_max_tokens = int(runtime_cfg.get("max_tokens", 3072))
+
+    last_meta: Dict[str, Any] = {
+        "provider": "unknown",
+        "model_id": "auto",
+        "latency_ms": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+    }
+
+    def _record_meta(provider: str, model_id: str, elapsed_ms: int, usage: Optional[dict], msgs: list, output_text: str):
+        p_tok = int((usage or {}).get("prompt_tokens") or (usage or {}).get("input_tokens") or 0)
+        c_tok = int((usage or {}).get("completion_tokens") or (usage or {}).get("output_tokens") or 0)
+        if p_tok <= 0:
+            p_tok = estimate_tokens(" ".join(str(m.get("content", "")) for m in msgs))
+        if c_tok <= 0:
+            c_tok = estimate_tokens(output_text)
+        last_meta.update({
+            "provider": provider,
+            "model_id": model_id,
+            "latency_ms": max(1, int(elapsed_ms)),
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": p_tok + c_tok,
+        })
+
+    def _build_chat_messages(include_system: bool = True) -> list:
+        """Normalize conversation history into clean alternating user/assistant turns."""
+        msgs = []
+        if include_system and system_instruction:
+            msgs.append({"role": "system", "content": system_instruction})
+
+        turns = []
+        for msg in history_messages or []:
+            raw_content = (getattr(msg, "content", "") or "").strip()
+            if not raw_content:
+                continue
+            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
+            if turns and turns[-1]["role"] == role:
+                turns[-1]["content"] = f"{turns[-1]['content']}\n\n{raw_content}"
+            else:
+                turns.append({"role": role, "content": raw_content})
+
+        new_msg = (new_user_message or "").strip()
+        if turns and turns[-1]["role"] == "user":
+            if turns[-1]["content"] != new_msg:
+                turns[-1]["content"] = f"{turns[-1]['content']}\n\n{new_msg}"
+        elif new_msg:
+            turns.append({"role": "user", "content": new_msg})
+
+        msgs.extend(turns)
+        return msgs
 
     # 0. Helper function to query Groq API (Ultra-fast 120B parameter and reasoning models)
     def try_groq(target_model: Optional[str] = None, user_key: Optional[str] = None, strict: bool = False):
@@ -1375,11 +1576,7 @@ def generate_ai_response(
             models_to_try = [configured_model, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
         unique_models = list(dict.fromkeys([m for m in models_to_try if m]))
 
-        messages_payload = [{"role": "system", "content": system_instruction}]
-        for msg in history_messages:
-            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
-            messages_payload.append({"role": role, "content": getattr(msg, "content", "")})
-        messages_payload.append({"role": "user", "content": new_user_message})
+        messages_payload = _build_chat_messages(include_system=True)
 
         last_error = None
         for key in groq_keys:
@@ -1393,14 +1590,18 @@ def generate_ai_response(
                     payload = {
                         "model": model_name,
                         "messages": messages_payload,
-                        "temperature": 0.4
+                        "temperature": runtime_temp,
+                        "top_p": runtime_top_p,
+                        "max_tokens": runtime_max_tokens
                     }
+                    t_start = time.perf_counter()
                     res = requests.post(
                         "https://api.groq.com/openai/v1/chat/completions",
                         headers=headers,
                         json=payload,
-                        timeout=25
+                        timeout=30
                     )
+                    elapsed_ms = int((time.perf_counter() - t_start) * 1000)
                     if res.status_code == 200:
                         result = res.json()
                         choices = result.get("choices", [])
@@ -1411,7 +1612,9 @@ def generate_ai_response(
                                 label = "Qwen 27B Reasoning"
                             else:
                                 label = f"Groq ({model_name})"
-                            return choices[0]["message"]["content"], label
+                            content_out = choices[0]["message"]["content"]
+                            _record_meta("groq", model_name, elapsed_ms, result.get("usage"), messages_payload, content_out)
+                            return content_out, label
                     else:
                         last_error = f"Groq {model_name} HTTP {res.status_code}: {res.text[:140]}"
                         print(f"[GROQ WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
@@ -1444,11 +1647,7 @@ def generate_ai_response(
         if not claude_key:
             return None
         claude_model = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022").strip()
-        claude_messages = []
-        for msg in history_messages:
-            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
-            claude_messages.append({"role": role, "content": getattr(msg, "content", "")})
-        claude_messages.append({"role": "user", "content": new_user_message})
+        claude_messages = _build_chat_messages(include_system=False)
 
         headers = {
             "x-api-key": claude_key,
@@ -1457,14 +1656,19 @@ def generate_ai_response(
         }
         payload = {
             "model": claude_model,
-            "max_tokens": 4096,
+            "max_tokens": max(runtime_max_tokens, 4096),
+            "temperature": runtime_temp,
             "system": system_instruction,
             "messages": claude_messages
         }
+        t_start = time.perf_counter()
         res = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60)
+        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
         if res.status_code == 200:
             result = res.json()
-            return "".join([b.get("text", "") for b in result.get("content", [])]), f"Claude ({claude_model})"
+            content_out = "".join([b.get("text", "") for b in result.get("content", [])])
+            _record_meta("claude", claude_model, elapsed_ms, result.get("usage"), claude_messages, content_out)
+            return content_out, f"Claude ({claude_model})"
         else:
             raise Exception(f"Claude API Error ({res.status_code}): {res.text}")
 
@@ -1472,24 +1676,31 @@ def generate_ai_response(
     def try_ollama():
         if not ollama_model:
             return None
-        ollama_messages = [{"role": "system", "content": system_instruction}]
-        for msg in history_messages:
-            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
-            ollama_messages.append({"role": role, "content": getattr(msg, "content", "")})
-        ollama_messages.append({"role": "user", "content": new_user_message})
+        ollama_messages = _build_chat_messages(include_system=True)
+        ollama_temp = float(os.getenv("OLLAMA_TEMPERATURE", str(runtime_temp)))
 
         payload = {
             "model": ollama_model,
             "messages": ollama_messages,
             "stream": False,
             "options": {
-                "temperature": float(os.getenv("OLLAMA_TEMPERATURE", "0.7"))
+                "temperature": ollama_temp,
+                "top_p": runtime_top_p,
+                "num_predict": runtime_max_tokens
             }
         }
-        res = requests.post(f"{ollama_base_url}/api/chat", json=payload, timeout=90)
+        t_start = time.perf_counter()
+        res = requests.post(f"{ollama_base_url}/api/chat", json=payload, timeout=(2.5, 90))
+        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
         if res.status_code == 200:
             result = res.json()
-            return result.get("message", {}).get("content", ""), f"Local Ollama ({ollama_model})"
+            content_out = result.get("message", {}).get("content", "")
+            ollama_usage = {
+                "prompt_tokens": result.get("prompt_eval_count") or 0,
+                "completion_tokens": result.get("eval_count") or 0,
+            }
+            _record_meta("ollama", ollama_model, elapsed_ms, ollama_usage, ollama_messages, content_out)
+            return content_out, f"Local Ollama ({ollama_model})"
         else:
             raise Exception(f"Ollama Error ({res.status_code}): {res.text}")
 
@@ -1532,11 +1743,7 @@ def generate_ai_response(
             ]
         unique_models = list(dict.fromkeys([m for m in models_to_try if m]))
 
-        messages_payload = [{"role": "system", "content": system_instruction}]
-        for msg in history_messages:
-            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
-            messages_payload.append({"role": role, "content": getattr(msg, "content", "")})
-        messages_payload.append({"role": "user", "content": new_user_message})
+        messages_payload = _build_chat_messages(include_system=True)
 
         last_error = None
         for key in openrouter_keys:
@@ -1550,14 +1757,19 @@ def generate_ai_response(
                 try:
                     payload = {
                         "model": model_name,
-                        "messages": messages_payload
+                        "messages": messages_payload,
+                        "temperature": runtime_temp,
+                        "top_p": runtime_top_p,
+                        "max_tokens": runtime_max_tokens
                     }
+                    t_start = time.perf_counter()
                     res = requests.post(
                         "https://openrouter.ai/api/v1/chat/completions",
                         headers=headers,
                         json=payload,
                         timeout=35
                     )
+                    elapsed_ms = int((time.perf_counter() - t_start) * 1000)
                     if res.status_code == 200:
                         result = res.json()
                         choices = result.get("choices", [])
@@ -1572,7 +1784,9 @@ def generate_ai_response(
                                 label = "Nemotron 3.5 Cloud"
                             else:
                                 label = f"OpenRouter ({model_name})"
-                            return choices[0]["message"]["content"], label
+                            content_out = choices[0]["message"]["content"]
+                            _record_meta("openrouter", model_name, elapsed_ms, result.get("usage"), messages_payload, content_out)
+                            return content_out, label
                     else:
                         last_error = f"{model_name} HTTP {res.status_code}: {res.text[:140]}"
                         print(f"[OPENROUTER WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
@@ -1606,11 +1820,10 @@ def generate_ai_response(
         if not (aws_access_key and aws_secret_key):
             return None
 
-        formatted_history = []
-        for msg in history_messages:
-            role = "user" if getattr(msg, "role", "user") == "user" else "assistant"
-            formatted_history.append({"role": role, "content": [{"text": getattr(msg, "content", "")}]})
-        formatted_history.append({"role": "user", "content": [{"text": new_user_message}]})
+        formatted_history = [
+            {"role": m["role"], "content": [{"text": m["content"]}]}
+            for m in _build_chat_messages(include_system=False)
+        ]
 
         client = boto3.client(
             service_name='bedrock-runtime',
@@ -1618,252 +1831,336 @@ def generate_ai_response(
             aws_access_key_id=aws_access_key,
             aws_secret_access_key=aws_secret_key
         )
+        bedrock_model_id = os.getenv("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
+        t_start = time.perf_counter()
         response = client.converse(
-            modelId=os.getenv("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0"),
+            modelId=bedrock_model_id,
             messages=formatted_history,
-            system=[{"text": system_instruction}]
+            system=[{"text": system_instruction}],
+            inferenceConfig={
+                "temperature": runtime_temp,
+                "topP": runtime_top_p,
+                "maxTokens": runtime_max_tokens
+            }
         )
-        return response['output']['message']['content'][0]['text'], "AWS Bedrock"
+        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+        content_out = response['output']['message']['content'][0]['text']
+        _record_meta("bedrock", bedrock_model_id, elapsed_ms, response.get("usage"), formatted_history, content_out)
+        return content_out, "AWS Bedrock"
 
-    # Route according to preferred_provider selection (from UI model selector)
-    pref = (preferred_provider or ai_provider or "auto").strip().lower()
+    def _format_result(text_val: str, label_val: str):
+        if return_metrics:
+            return text_val, label_val, dict(last_meta)
+        if return_model:
+            return text_val, label_val
+        return text_val
 
-    # Case 0: Explicit CUSTOM Model Selection OR explicit custom_model_id provided
-    if pref == "custom" or (custom_model_id and pref not in ("auto", "groq", "qwen", "nemotron-omni", "nemotron-ultra", "cohere-code", "openrouter")):
-        target_model = (custom_model_id or "deepseek/deepseek-r1").strip()
-        target_provider = (custom_provider or "").strip().lower()
-        if not target_provider:
-            if target_model.startswith(("openai/gpt-oss", "qwen/")) or (custom_api_key and custom_api_key.startswith("gsk_")):
-                target_provider = "groq"
+    def _dispatch_provider():
+        # Route according to preferred_provider selection (UI selector -> Admin config -> .env AI_PROVIDER)
+        raw_pref = (preferred_provider or "").strip().lower()
+        admin_default = (runtime_cfg.get("default_model") or "auto").strip().lower()
+        if raw_pref in ("", "auto"):
+            if admin_default not in ("", "auto"):
+                pref = admin_default
+            elif ai_provider not in ("", "auto"):
+                pref = ai_provider
             else:
-                target_provider = "openrouter"
+                pref = "auto"
+        else:
+            pref = raw_pref
 
-        try:
-            if target_provider == "groq":
-                res = try_groq(target_model=target_model, user_key=custom_api_key, strict=True)
-            else:
-                res = try_openrouter(target_model=target_model, user_key=custom_api_key, strict=True)
-            if res:
-                return (res[0], f"Custom ({target_model})") if return_model else res[0]
-        except Exception as e:
-            err_msg = str(e)
-            user_notice = (
-                f"⚠️ **Custom Model Notice ({target_model})**\n\n"
-                f"Could not connect to `{target_model}` via `{target_provider.capitalize()}`.\n\n"
-                f"**Details**: {err_msg}\n\n"
-                f"**How to resolve:**\n"
-                f"1. **Paid Model Credits**: Models like `deepseek/deepseek-r1`, `meta-llama/llama-3.3-70b-instruct`, `anthropic/claude-3.5-sonnet`, and `google/gemini-2.0-flash-001` require an OpenRouter account with API credits. Open **Custom AI Model** settings to paste your API Key.\n"
-                f"2. **Or use verified free models**: Select **Groq 120B Flagship**, **Qwen 27B Deep Reasoning**, or **Nemotron 30B Omni** from the model dropdown for instant answers at zero cost."
-            )
-            return (user_notice, f"Notice ({target_model})") if return_model else user_notice
+        known_builtin = {
+            "auto", "groq", "groq-120b", "qwen", "qwen-27b", "reasoning",
+            "nemotron-omni", "nemotron-30b", "omni", "nemotron-ultra", "nemotron-550b", "ultra",
+            "cohere-code", "code", "openrouter", "nemotron", "cloud",
+            "deepseek", "deepseek-r1", "deepseek-reasoner", "llama", "llama-3.3", "llama-70b",
+            "ollama", "local", "engibot-model", "claude", "anthropic"
+        }
 
-    # Case 1: Groq 120B Flagship
-    if pref in ("groq", "groq-120b"):
-        try:
-            groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
+        # Case 0: Explicit CUSTOM Model Selection OR explicit custom_model_id provided
+        if pref == "custom" or (custom_model_id and pref not in known_builtin):
+            target_model = (custom_model_id or "deepseek/deepseek-r1").strip()
+            target_provider = (custom_provider or "").strip().lower()
+            if not target_provider:
+                if target_model.startswith(("openai/gpt-oss", "qwen/")) or (custom_api_key and custom_api_key.startswith("gsk_")):
+                    target_provider = "groq"
+                else:
+                    target_provider = "openrouter"
+
+            try:
+                if target_provider == "groq":
+                    res = try_groq(target_model=target_model, user_key=custom_api_key, strict=True)
+                else:
+                    res = try_openrouter(target_model=target_model, user_key=custom_api_key, strict=True)
+                if res:
+                    return res[0], f"Custom ({target_model})"
+            except Exception as e:
+                err_msg = str(e)
+                user_notice = (
+                    f"⚠️ **Custom Model Notice ({target_model})**\n\n"
+                    f"Could not connect to `{target_model}` via `{target_provider.capitalize()}`.\n\n"
+                    f"**Details**: {err_msg}\n\n"
+                    f"**How to resolve:**\n"
+                    f"1. **Paid Model Credits**: Models like `deepseek/deepseek-r1`, `meta-llama/llama-3.3-70b-instruct`, `anthropic/claude-3.5-sonnet`, and `google/gemini-2.0-flash-001` require an OpenRouter account with API credits. Open **Custom AI Model** settings to paste your API Key.\n"
+                    f"2. **Or use verified free models**: Select **Groq 120B Flagship**, **Qwen 27B Deep Reasoning**, or **Nemotron 30B Omni** from the model dropdown for instant answers at zero cost."
+                )
+                return user_notice, f"Notice ({target_model})"
+
+        # Case 1: Groq 120B Flagship
+        if pref in ("groq", "groq-120b"):
+            try:
+                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
+                if groq_res:
+                    return groq_res
+            except Exception as e:
+                print(f"[AI ROUTER] Groq 120B failed ({e}). Falling back...")
+            try:
+                or_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
+                if or_res:
+                    return or_res
+            except Exception:
+                pass
+
+        # Case 2: Qwen 27B Deep Reasoning
+        elif pref in ("qwen", "qwen-27b", "reasoning"):
+            try:
+                qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
+                if qwen_res:
+                    return qwen_res
+            except Exception as e:
+                print(f"[AI ROUTER] Qwen 27B failed ({e}). Trying Nemotron Omni...")
+            try:
+                omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
+                if omni_res:
+                    return omni_res
+            except Exception:
+                pass
+
+        # Case 3: Nemotron 30B Omni Reasoning (OpenRouter free chain-of-thought)
+        elif pref in ("nemotron-omni", "nemotron-30b", "omni"):
+            try:
+                omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
+                if omni_res:
+                    return omni_res
+            except Exception as e:
+                print(f"[AI ROUTER] Nemotron Omni failed ({e}). Trying Qwen 27B...")
+            try:
+                qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
+                if qwen_res:
+                    return qwen_res
+            except Exception:
+                pass
+
+        # Case 4: Nemotron 550B Ultra (Massive 550B flagship scale)
+        elif pref in ("nemotron-ultra", "nemotron-550b", "ultra"):
+            try:
+                ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
+                if ultra_res:
+                    return ultra_res
+            except Exception as e:
+                print(f"[AI ROUTER] Nemotron 550B failed ({e}). Falling back to Groq 120B...")
+            try:
+                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
+                if groq_res:
+                    return groq_res
+            except Exception:
+                pass
+
+        # Case 5: Cohere North Mini Code (Specialized code generation)
+        elif pref in ("cohere-code", "code"):
+            try:
+                code_res = try_openrouter(target_model="cohere/north-mini-code:free", user_key=custom_api_key)
+                if code_res:
+                    return code_res
+            except Exception as e:
+                print(f"[AI ROUTER] Cohere code failed ({e}). Falling back to Groq 120B...")
+            try:
+                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
+                if groq_res:
+                    return groq_res
+            except Exception:
+                pass
+
+        # Case 6: OpenRouter Nemotron 3.5 Cloud
+        elif pref in ("openrouter", "nemotron", "cloud"):
+            try:
+                or_res = try_openrouter(target_model="nvidia/nemotron-3.5-lightning:free", user_key=custom_api_key)
+                if or_res:
+                    return or_res
+            except Exception as e:
+                print(f"[AI ROUTER] Nemotron 3.5 failed ({e}). Falling back to Groq...")
+            try:
+                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
+                if groq_res:
+                    return groq_res
+            except Exception:
+                pass
+
+        # Case 7: DeepSeek R1 Selection
+        elif pref in ("deepseek", "deepseek-r1", "deepseek-reasoner"):
+            if custom_api_key:
+                try:
+                    ds_res = try_openrouter(target_model="deepseek/deepseek-r1", user_key=custom_api_key, strict=True)
+                    if ds_res:
+                        return ds_res[0], "DeepSeek R1"
+                except Exception as e:
+                    print(f"[AI ROUTER] User DeepSeek R1 key query failed: {e}")
+            qwen_res = try_groq(target_model="qwen/qwen3.8-27b")
+            if qwen_res:
+                return qwen_res[0], "Qwen 27B Reasoning"
+            omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+            if omni_res:
+                return omni_res[0], "Nemotron 30B Omni Reasoning"
+
+        # Case 8: Meta Llama 3.3 70B Selection
+        elif pref in ("llama", "llama-3.3", "llama-70b"):
+            if custom_api_key:
+                try:
+                    llama_res = try_openrouter(target_model="meta-llama/llama-3.3-70b-instruct", user_key=custom_api_key, strict=True)
+                    if llama_res:
+                        return llama_res[0], "Llama 3.3 70B"
+                except Exception as e:
+                    print(f"[AI ROUTER] User Llama 3.3 key query failed: {e}")
+            ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free")
+            if ultra_res:
+                return ultra_res[0], "Nemotron 550B Ultra"
+            groq_res = try_groq(target_model="openai/gpt-oss-120b")
             if groq_res:
-                return groq_res if return_model else groq_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Groq 120B failed ({e}). Falling back...")
-        try:
-            or_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
-            if or_res:
-                return or_res if return_model else or_res[0]
-        except Exception:
-            pass
+                return groq_res[0], "Groq 120B Flagship"
 
-    # Case 2: Qwen 27B Deep Reasoning
-    elif pref in ("qwen", "qwen-27b", "reasoning"):
+        # Case 9: Explicitly selected Local Ollama (or custom-trained engibot-model)
+        elif pref in ("ollama", "local", "engibot-model"):
+            try:
+                ollama_res = try_ollama()
+                if ollama_res:
+                    return ollama_res
+            except Exception as e:
+                print(f"[AI ROUTER] Explicit Ollama request failed ({e}). Falling back to Groq...")
+            try:
+                groq_res = try_groq(target_model="openai/gpt-oss-120b")
+                if groq_res:
+                    return groq_res
+            except Exception:
+                pass
+
+        # Case 10: Auto Smart Cascade
+        if ai_provider in ("ollama", "local"):
+            try:
+                ollama_res = try_ollama()
+                if ollama_res:
+                    return ollama_res
+            except Exception as e:
+                print(f"[AI ROUTER] Local Ollama unavailable ({e}). Falling back to Cloud AI...")
+
+        if os.getenv("GROQ_API_KEY", "").strip():
+            try:
+                groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
+                if groq_res:
+                    return groq_res[0], "Groq 120B Flagship"
+            except Exception as e:
+                print(f"[AI ROUTER] Groq 120B warning ({e}). Trying Qwen 27B...")
+
         try:
             qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
             if qwen_res:
-                return qwen_res if return_model else qwen_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Qwen 27B failed ({e}). Trying Nemotron Omni...")
-        try:
-            omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
-            if omni_res:
-                return omni_res if return_model else omni_res[0]
+                return qwen_res[0], "Qwen 27B Reasoning"
         except Exception:
             pass
 
-    # Case 3: Nemotron 30B Omni Reasoning (OpenRouter free chain-of-thought)
-    elif pref in ("nemotron-omni", "nemotron-30b", "omni"):
-        try:
-            omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
-            if omni_res:
-                return omni_res if return_model else omni_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Nemotron Omni failed ({e}). Trying Qwen 27B...")
-        try:
-            qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
-            if qwen_res:
-                return qwen_res if return_model else qwen_res[0]
-        except Exception:
-            pass
-
-    # Case 4: Nemotron 550B Ultra (Massive 550B flagship scale)
-    elif pref in ("nemotron-ultra", "nemotron-550b", "ultra"):
         try:
             ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
             if ultra_res:
-                return ultra_res if return_model else ultra_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Nemotron 550B failed ({e}). Falling back to Groq 120B...")
-        try:
-            groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-            if groq_res:
-                return groq_res if return_model else groq_res[0]
+                return ultra_res
         except Exception:
             pass
 
-    # Case 5: Cohere North Mini Code (Specialized code generation)
-    elif pref in ("cohere-code", "code"):
         try:
-            code_res = try_openrouter(target_model="cohere/north-mini-code:free", user_key=custom_api_key)
-            if code_res:
-                return code_res if return_model else code_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Cohere code failed ({e}). Falling back to Groq 120B...")
-        try:
-            groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-            if groq_res:
-                return groq_res if return_model else groq_res[0]
+            omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
+            if omni_res:
+                return omni_res
         except Exception:
             pass
 
-    # Case 6: OpenRouter Nemotron 3.5 Cloud
-    elif pref in ("openrouter", "nemotron", "cloud"):
+        if ai_provider in ("claude", "anthropic") or os.getenv("ANTHROPIC_API_KEY", "").strip():
+            try:
+                claude_res = try_claude()
+                if claude_res:
+                    return claude_res
+            except Exception as e:
+                print(f"[AI ROUTER] Claude API unavailable ({e}). Falling back...")
+
+        if ai_provider not in ("ollama", "local"):
+            try:
+                ollama_res = try_ollama()
+                if ollama_res:
+                    return ollama_res
+            except Exception as e:
+                print(f"[AI ROUTER] Ollama local model not available ({e}). Falling back...")
+
         try:
             or_res = try_openrouter(target_model="nvidia/nemotron-3.5-lightning:free", user_key=custom_api_key)
             if or_res:
-                return or_res if return_model else or_res[0]
+                return or_res
         except Exception as e:
-            print(f"[AI ROUTER] Nemotron 3.5 failed ({e}). Falling back to Groq...")
+            print(f"[AI ROUTER] OpenRouter error: {e}")
+
         try:
-            groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-            if groq_res:
-                return groq_res if return_model else groq_res[0]
-        except Exception:
-            pass
-
-    # Case 7: DeepSeek R1 Selection
-    elif pref in ("deepseek", "deepseek-r1", "deepseek-reasoner"):
-        if custom_api_key:
-            try:
-                ds_res = try_openrouter(target_model="deepseek/deepseek-r1", user_key=custom_api_key, strict=True)
-                if ds_res:
-                    return (ds_res[0], "DeepSeek R1") if return_model else ds_res[0]
-            except Exception as e:
-                print(f"[AI ROUTER] User DeepSeek R1 key query failed: {e}")
-        # Free-tier reasoning routing with transparent attribution
-        qwen_res = try_groq(target_model="qwen/qwen3.8-27b")
-        if qwen_res:
-            return (qwen_res[0], "Qwen 27B Reasoning") if return_model else qwen_res[0]
-        omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
-        if omni_res:
-            return (omni_res[0], "Nemotron 30B Omni Reasoning") if return_model else omni_res[0]
-
-    # Case 8: Meta Llama 3.3 70B Selection
-    elif pref in ("llama", "llama-3.3", "llama-70b"):
-        if custom_api_key:
-            try:
-                llama_res = try_openrouter(target_model="meta-llama/llama-3.3-70b-instruct", user_key=custom_api_key, strict=True)
-                if llama_res:
-                    return (llama_res[0], "Llama 3.3 70B") if return_model else llama_res[0]
-            except Exception as e:
-                print(f"[AI ROUTER] User Llama 3.3 key query failed: {e}")
-        # Free-tier large model routing with transparent attribution
-        ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free")
-        if ultra_res:
-            return (ultra_res[0], "Nemotron 550B Ultra") if return_model else ultra_res[0]
-        groq_res = try_groq(target_model="openai/gpt-oss-120b")
-        if groq_res:
-            return (groq_res[0], "Groq 120B Flagship") if return_model else groq_res[0]
-
-    # Case 9: Explicitly selected Local Ollama
-    elif pref in ("ollama", "local"):
-        try:
-            ollama_res = try_ollama()
-            if ollama_res:
-                return ollama_res if return_model else ollama_res[0]
+            bedrock_res = try_bedrock()
+            if bedrock_res:
+                return bedrock_res
         except Exception as e:
-            print(f"[AI ROUTER] Explicit Ollama request failed ({e}). Falling back to Groq...")
-        try:
-            groq_res = try_groq(target_model="openai/gpt-oss-120b")
-            if groq_res:
-                return groq_res if return_model else groq_res[0]
-        except Exception:
-            pass
+            print(f"[AI ROUTER] Bedrock error: {e}")
 
-    # Case 10: Auto Smart Cascade (Default: Groq 120B -> Qwen 27B -> Nemotron 550B Ultra -> Nemotron 30B Omni -> Claude -> Bedrock)
-    if os.getenv("GROQ_API_KEY", "").strip():
-        try:
-            groq_res = try_groq(target_model="openai/gpt-oss-120b", user_key=custom_api_key)
-            if groq_res:
-                return (groq_res[0], "Groq 120B Flagship") if return_model else groq_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Groq 120B warning ({e}). Trying Qwen 27B...")
+        raise Exception("No AI provider responded successfully. Please check your Groq or OpenRouter configuration in backend/.env")
 
-    try:
-        qwen_res = try_groq(target_model="qwen/qwen3.8-27b", user_key=custom_api_key)
-        if qwen_res:
-            return (qwen_res[0], "Qwen 27B Reasoning") if return_model else qwen_res[0]
-    except Exception:
-        pass
+    out_text, out_label = _dispatch_provider()
+    return _format_result(out_text, out_label)
 
-    try:
-        ultra_res = try_openrouter(target_model="nvidia/nemotron-3-ultra-550b-a55b:free", user_key=custom_api_key)
-        if ultra_res:
-            return ultra_res if return_model else ultra_res[0]
-    except Exception:
-        pass
+TRIVIAL_FRONTEND_PROMPT_PREFIX = "you are an expert "
 
-    try:
-        omni_res = try_openrouter(target_model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", user_key=custom_api_key)
-        if omni_res:
-            return omni_res if return_model else omni_res[0]
-    except Exception:
-        pass
+class MessageFeedbackRequest(BaseModel):
+    user_id: int
+    feedback: int  # 1 = thumbs up, -1 = thumbs down, 0 = clear
 
-    if ai_provider in ("claude", "anthropic") or os.getenv("ANTHROPIC_API_KEY", "").strip():
-        try:
-            claude_res = try_claude()
-            if claude_res:
-                return claude_res if return_model else claude_res[0]
-        except Exception as e:
-            print(f"[AI ROUTER] Claude API unavailable ({e}). Falling back...")
+@app.get("/api/platform/config")
+def get_public_platform_config():
+    cfg = globals().get("BOT_RUNTIME_CONFIG", {})
+    return {
+        "maintenance_mode": bool(cfg.get("maintenance_mode", False)),
+        "custom_greeting": cfg.get("custom_greeting", ""),
+        "default_model": cfg.get("default_model", "auto"),
+    }
 
-    try:
-        ollama_res = try_ollama()
-        if ollama_res:
-            return ollama_res if return_model else ollama_res[0]
-    except Exception as e:
-        print(f"[AI ROUTER] Ollama local model not available ({e}). Falling back...")
-
-    try:
-        or_res = try_openrouter(target_model="nvidia/nemotron-3.5-lightning:free", user_key=custom_api_key)
-        if or_res:
-            return or_res if return_model else or_res[0]
-    except Exception as e:
-        print(f"[AI ROUTER] OpenRouter error: {e}")
-
-    try:
-        bedrock_res = try_bedrock()
-        if bedrock_res:
-            return bedrock_res if return_model else bedrock_res[0]
-    except Exception as e:
-        print(f"[AI ROUTER] Bedrock error: {e}")
-
-    raise Exception("No AI provider responded successfully. Please check your Groq or OpenRouter configuration in backend/.env")
+@app.post("/api/messages/{message_id}/feedback")
+def submit_message_feedback(message_id: int, req: MessageFeedbackRequest, db: Session = Depends(get_db)):
+    msg = db.query(ChatMessage).filter(ChatMessage.id == message_id).first()
+    if not msg:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    if msg.user_id and msg.user_id != req.user_id:
+        raise HTTPException(status_code=403, detail="Unauthorized to rate this message.")
+    val = 1 if req.feedback > 0 else (-1 if req.feedback < 0 else 0)
+    msg.feedback = val
+    db.commit()
+    return {"status": "success", "message_id": msg.id, "feedback": msg.feedback}
 
 @app.post("/api/chat")
 def chat(request: ChatRequest, db: Session = Depends(get_db)):
     try:
-        # Verify user exists in database before proceeding
+        runtime_cfg = globals().get("BOT_RUNTIME_CONFIG", {})
+
+        # Verify user exists and is active before proceeding
         user = db.query(User).filter(User.id == request.user_id).first()
         if not user:
             raise HTTPException(status_code=401, detail="User account session not found. Please sign in again.")
+        if getattr(user, "is_active", 1) == 0:
+            raise HTTPException(status_code=403, detail="Your account has been suspended by an administrator.")
+
+        is_admin_account = bool(user.email and user.email.strip().lower() in [e.lower() for e in ADMIN_EMAILS])
+        if runtime_cfg.get("maintenance_mode", False) and not is_admin_account:
+            raise HTTPException(
+                status_code=503,
+                detail="EngiBot is currently in maintenance mode. Only Super Admins have access during maintenance."
+            )
 
         conv = None
         if request.conversation_id:
@@ -1872,11 +2169,17 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
                 Conversation.user_id == request.user_id
             ).first()
 
+        raw_message = request.message or ""
+        if runtime_cfg.get("pii_masking", True):
+            processed_message = redact_pii(raw_message)
+        else:
+            processed_message = raw_message
+
         # If no active conversation session, auto-create one
         if not conv:
-            first_line = request.message.strip().split("\n")[0][:36]
+            first_line = processed_message.strip().split("\n")[0][:36]
             clean_title = re.sub(r'[\r\n\t]+', ' ', first_line).strip()
-            if len(request.message.strip()) > 36:
+            if len(processed_message.strip()) > 36:
                 clean_title += "..."
             conv = Conversation(
                 user_id=request.user_id,
@@ -1887,41 +2190,59 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             db.commit()
             db.refresh(conv)
         elif conv.title in ("New Chat", "Untitled Chat") or not conv.title:
-            first_line = request.message.strip().split("\n")[0][:36]
+            first_line = processed_message.strip().split("\n")[0][:36]
             clean_title = re.sub(r'[\r\n\t]+', ' ', first_line).strip()
-            if len(request.message.strip()) > 36:
+            if len(processed_message.strip()) > 36:
                 clean_title += "..."
             conv.title = clean_title or "New Chat"
 
-        # Lookup user profile to dynamically compose the system prompt
+        # Lookup user profile to dynamically compose the full structured system prompt
         user_role = user.role if user and user.role else "student"
         user_univ = user.university if user and user.university else "BPUT"
         user_sem = user.semester if user and user.semester else 5
         active_mode = request.mode or (user.preferred_mode if user and user.preferred_mode else "learn")
         active_lang = request.language or (user.preferred_language if user and user.preferred_language else "en")
 
-        effective_system_instruction = request.system_instruction
-        if not effective_system_instruction:
-            effective_system_instruction = build_system_prompt(
-                discipline=request.discipline,
-                mode=active_mode,
-                role=user_role,
-                university=user_univ,
-                semester=user_sem,
-                language=active_lang
-            )
+        disc_key = (request.discipline or "general").lower().strip()
+        admin_branch_prompt = runtime_cfg.get("prompts", {}).get(disc_key)
+        enforce_boundary = bool(runtime_cfg.get("boundary_enforcement", True))
 
-        # Retrieve previous messages for context within this conversation (most recent 20 in chronological order)
+        effective_system_instruction = build_system_prompt(
+            discipline=request.discipline,
+            mode=active_mode,
+            role=user_role,
+            university=user_univ,
+            semester=user_sem,
+            language=active_lang,
+            custom_branch_prompt=admin_branch_prompt,
+            enforce_boundary=enforce_boundary
+        )
+
+        # Preserve genuine non-stub custom caller instructions without discarding MASTER_PROTOCOL
+        caller_prompt = (request.system_instruction or "").strip()
+        is_legacy_stub = (
+            not caller_prompt
+            or (caller_prompt.lower().startswith(TRIVIAL_FRONTEND_PROMPT_PREFIX) and len(caller_prompt) < 220)
+        )
+        if not is_legacy_stub:
+            effective_system_instruction = f"{effective_system_instruction}\n\n[SESSION CONTEXT]\n{caller_prompt}"
+
+        # Retrieve previous messages for context (most recent 20 in deterministic chronological order)
         recent_msgs = db.query(ChatMessage).filter(
             ChatMessage.conversation_id == conv.id
-        ).order_by(ChatMessage.timestamp.desc()).limit(20).all()
-        history_msgs = list(reversed(recent_msgs))
+        ).order_by(ChatMessage.timestamp.desc(), ChatMessage.id.desc()).limit(24).all()
+        history_msgs = [
+            m for m in reversed(recent_msgs)
+            if (m.content or "").strip()
+            and getattr(m, "model", None) not in ("Branch Boundary Guard", "Content Moderation Guard")
+            and not (m.role == "ai" and (m.content or "").startswith("Error:"))
+        ][-20:]
 
         user_msg = ChatMessage(
             user_id=request.user_id,
             conversation_id=conv.id,
             role="user",
-            content=request.message,
+            content=processed_message,
             discipline=request.discipline,
             attachment_url=request.attachment_url,
             attachment_type=request.attachment_type,
@@ -1930,12 +2251,56 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             mode=active_mode,
             language=active_lang
         )
-        db.add(user_msg)
-        db.commit()
 
-        # Strict Engineering Branch Domain Boundary Check
-        # Example: Reject Civil questions asked in Computer Science (CSE), or CSE coding in Civil
-        branch_mismatch = detect_branch_mismatch(request.message or "", request.discipline)
+        # Content Moderation / Prompt-Injection Check (respecting admin toggle)
+        if runtime_cfg.get("content_moderation", True):
+            mod_issue = detect_moderation_or_injection(processed_message)
+            if mod_issue:
+                fallback_msg = (
+                    runtime_cfg.get("fallback_message")
+                    or "Request blocked by EngiBot Content Moderation Guard. Please ask a valid engineering question."
+                )
+                ai_msg = ChatMessage(
+                    user_id=request.user_id,
+                    conversation_id=conv.id,
+                    role="ai",
+                    content=fallback_msg,
+                    discipline=request.discipline,
+                    mode=active_mode,
+                    language=active_lang,
+                    model="Content Moderation Guard"
+                )
+                db.add(user_msg)
+                db.add(ai_msg)
+                conv.updated_at = datetime.utcnow()
+                db.commit()
+                db.refresh(ai_msg)
+                record_ai_usage(
+                    db,
+                    user_id=request.user_id,
+                    conversation_id=conv.id,
+                    discipline=disc_key,
+                    mode=active_mode,
+                    provider="guard",
+                    model_name="Content Moderation Guard",
+                    latency_ms=2,
+                    prompt_tokens=estimate_tokens(processed_message),
+                    completion_tokens=estimate_tokens(fallback_msg),
+                    status="moderation_blocked",
+                    error_message=mod_issue,
+                )
+                return {
+                    "response": fallback_msg,
+                    "message_id": ai_msg.id,
+                    "model_used": "Content Moderation Guard",
+                    "conversation_id": conv.id,
+                    "title": conv.title,
+                    "discipline": conv.discipline,
+                    "mode": active_mode
+                }
+
+        # Strict Engineering Branch Domain Boundary Check (respecting admin toggle)
+        branch_mismatch = detect_branch_mismatch(processed_message, request.discipline) if enforce_boundary else None
         if branch_mismatch:
             refusal_text = format_branch_mismatch_response(branch_mismatch)
             ai_msg = ChatMessage(
@@ -1948,11 +2313,28 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
                 language=active_lang,
                 model="Branch Boundary Guard"
             )
+            db.add(user_msg)
             db.add(ai_msg)
             conv.updated_at = datetime.utcnow()
             db.commit()
+            db.refresh(ai_msg)
+            record_ai_usage(
+                db,
+                user_id=request.user_id,
+                conversation_id=conv.id,
+                discipline=disc_key,
+                mode=active_mode,
+                provider="guard",
+                model_name="Branch Boundary Guard",
+                latency_ms=3,
+                prompt_tokens=estimate_tokens(processed_message),
+                completion_tokens=estimate_tokens(refusal_text),
+                status="boundary_blocked",
+                error_message=f"Cross-branch query routed to {branch_mismatch.get('target_discipline')}",
+            )
             return {
                 "response": refusal_text,
+                "message_id": ai_msg.id,
                 "model_used": "Branch Boundary Guard",
                 "conversation_id": conv.id,
                 "title": conv.title,
@@ -1961,12 +2343,13 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             }
 
         # Augment prompt if attachment is provided
-        augmented_prompt = request.message or ""
+        augmented_prompt = processed_message
         if request.attachment_url:
             att_type = (request.attachment_type or "file").upper()
             att_info = f"\n\n[USER ATTACHED {att_type}: '{request.file_name or 'file'}']"
             if request.file_text:
-                att_info += f"\nFile content preview:\n```\n{request.file_text[:3500]}\n```"
+                file_preview = redact_pii(request.file_text[:3500]) if runtime_cfg.get("pii_masking", True) else request.file_text[:3500]
+                att_info += f"\nFile content preview:\n```\n{file_preview}\n```"
             elif request.attachment_type == "image":
                 att_info += "\n(The user has shared an engineering image / diagram for analysis.)"
             elif request.attachment_type == "video":
@@ -1974,7 +2357,7 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             augmented_prompt = f"{augmented_prompt.strip()}\n{att_info}".strip()
 
         # Check for Image Generation Intent in user prompt
-        raw_msg = (request.message or "").strip()
+        raw_msg = processed_message.strip()
         is_image_intent = bool(re.search(
             r"^(?:/image|/draw)\b|(?:\b(?:generate|draw|create|render|make)\b.*\b(?:image|diagram|schematic|drawing|sketch|picture|blueprint)\b)",
             raw_msg,
@@ -2011,16 +2394,34 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
                     f"Please provide a comprehensive technical breakdown of this schematic, including component ratings, operating principles, and standard citations.]"
                 )
 
-        ai_text, model_used = generate_ai_response(
-            system_instruction=effective_system_instruction,
-            history_messages=history_msgs,
-            new_user_message=augmented_prompt,
-            preferred_provider=request.model_provider,
-            custom_model_id=request.custom_model_id,
-            custom_api_key=request.custom_api_key,
-            custom_provider=request.custom_provider,
-            return_model=True
-        )
+        try:
+            ai_text, model_used, metrics_meta = generate_ai_response(
+                system_instruction=effective_system_instruction,
+                history_messages=history_msgs,
+                new_user_message=augmented_prompt,
+                preferred_provider=request.model_provider,
+                custom_model_id=request.custom_model_id,
+                custom_api_key=request.custom_api_key,
+                custom_provider=request.custom_provider,
+                return_metrics=True
+            )
+        except Exception as ai_err:
+            record_ai_usage(
+                db,
+                user_id=request.user_id,
+                conversation_id=conv.id,
+                discipline=disc_key,
+                mode=active_mode,
+                provider=(request.model_provider or "auto"),
+                model_name=(request.custom_model_id or request.model_provider or "auto"),
+                latency_ms=0,
+                prompt_tokens=estimate_tokens(augmented_prompt),
+                completion_tokens=0,
+                status="error",
+                error_message=str(ai_err),
+            )
+            raise
+
         ai_text = clean_chatbot_response(ai_text)
 
         ai_msg = ChatMessage(
@@ -2037,12 +2438,29 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             language=active_lang,
             model=model_used
         )
+        db.add(user_msg)
         db.add(ai_msg)
         conv.updated_at = datetime.utcnow()
         db.commit()
+        db.refresh(ai_msg)
+
+        record_ai_usage(
+            db,
+            user_id=request.user_id,
+            conversation_id=conv.id,
+            discipline=disc_key,
+            mode=active_mode,
+            provider=metrics_meta.get("provider", "unknown"),
+            model_name=metrics_meta.get("model_id", model_used),
+            latency_ms=metrics_meta.get("latency_ms", 0),
+            prompt_tokens=metrics_meta.get("prompt_tokens", 0),
+            completion_tokens=metrics_meta.get("completion_tokens", 0),
+            status="success",
+        )
 
         return {
             "response": ai_text,
+            "message_id": ai_msg.id,
             "model_used": model_used,
             "conversation_id": conv.id,
             "title": conv.title,
@@ -2054,6 +2472,8 @@ def chat(request: ChatRequest, db: Session = Depends(get_db)):
             "file_size": ai_file_size
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Error in chat endpoint: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -2117,6 +2537,38 @@ def root():
         "version": "1.0.0",
         "timestamp": datetime.utcnow().isoformat()
     }
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_policy():
+    return HTMLResponse(
+        content="""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EngiBot Privacy Policy</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.65; color: #1e293b; }
+    h1, h2 { color: #0f172a; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>EngiBot Privacy Policy</h1>
+  <p><strong>Effective Date:</strong> November 2026</p>
+  <p>EngiBot provides AI-powered engineering assistance, deterministic calculations, and exam preparation tools across Web and Android (<code>com.engibot.app</code>).</p>
+  <h2>1. Information We Collect</h2>
+  <ul>
+    <li>Account details provided at sign-up or OTP sign-in (name, username, email address, phone number, selected engineering discipline, and mode preference).</li>
+    <li>Chat messages, calculator logs, escalated doubt tickets, and user feedback ratings stored to preserve session history.</li>
+  </ul>
+  <h2>2. How We Use Information</h2>
+  <p>Data is used solely to authenticate accounts, deliver discipline-specific engineering answers, remember conversation history, and monitor platform reliability. Automated PII redaction protects sensitive patterns inside stored telemetry.</p>
+  <h2>3. Contact &amp; Account Deletion</h2>
+  <p>To request account or data deletion, contact <a href="mailto:soubhaxainnovations@gmail.com">soubhaxainnovations@gmail.com</a>.</p>
+</body>
+</html>"""
+    )
 
 @app.get("/api/conversations/{user_id}")
 def get_conversations(user_id: int, discipline: Optional[str] = None, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
@@ -2183,6 +2635,7 @@ def get_conversation_messages(conversation_id: int, authorization: Optional[str]
                 "timestamp": m.timestamp,
                 "discipline": m.discipline,
                 "model": getattr(m, "model", None),
+                "feedback": getattr(m, "feedback", 0) or 0,
                 "attachment_url": getattr(m, "attachment_url", None),
                 "attachment_type": getattr(m, "attachment_type", None),
                 "file_name": getattr(m, "file_name", None),
@@ -2570,30 +3023,47 @@ def escalate_doubt(req: EscalationRequest, db: Session = Depends(get_db)):
 # Exam Mode Endpoints (PYQs, Quizzes, Flashcards)
 # ========================================================
 
+def verify_exam_mode_access(authorization: Optional[str], db: Session):
+    """Restrict Exam Prep endpoints to Student / Learn Mode accounts when authenticated."""
+    if not authorization:
+        return
+    uid = verify_session_token(authorization)
+    if uid is None:
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired session token.")
+    user = db.query(User).filter(User.id == uid).first()
+    if user and (user.preferred_mode or "learn").strip().lower() == "work":
+        raise HTTPException(
+            status_code=403,
+            detail="Exam Prep mode is only available for Student / Learn Mode accounts."
+        )
+
 @app.post("/api/exam/pyq")
-def generate_pyq(req: ExamPYQRequest):
+def generate_pyq(req: ExamPYQRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    verify_exam_mode_access(authorization, db)
     prompt = f"Generate 5 high-yield previous-year exam questions (PYQs) for {req.university} Semester {req.semester} students in the discipline of {req.discipline.upper()}."
     if req.subject:
         prompt += f" Subject: {req.subject}."
     if req.unit_module:
         prompt += f" Unit / Module: {req.unit_module}."
-    prompt += " For each question, indicate the expected marks weighting (e.g. 5 Marks, 10 Marks or 15 Marks), the key concept tested, and a 2-line solution outline."
-    system_inst = "You are a university engineering examination controller and professor. Output crisp, high-yield previous year questions formatted in clean markdown with KaTeX math."
-    ans = generate_ai_response(system_inst, [], prompt)
+    prompt += " For each question, indicate the expected marks weighting (e.g., 5 Marks, 10 Marks, or 15 Marks), the key concept tested, and a concise 2-line solution outline using proper units and KaTeX math ($...$)."
+    system_inst = "You are a university engineering examination controller and professor. Output crisp, high-yield previous year questions formatted in clean Markdown with $...$ / $$...$$ KaTeX math and tagged fenced code blocks where applicable."
+    ans = clean_chatbot_response(generate_ai_response(system_inst, [], prompt))
     return {"discipline": req.discipline, "university": req.university, "semester": req.semester, "pyq_content": ans}
 
 @app.post("/api/exam/quiz")
-def generate_quiz(req: ExamQuizRequest):
+def generate_quiz(req: ExamQuizRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    verify_exam_mode_access(authorization, db)
     prompt = f"Generate a {req.num_questions or 5}-question multiple-choice practice quiz on the topic '{req.topic}' for engineering students in {req.discipline.upper()}. Each question must have 4 options (A, B, C, D) and clearly state the correct option with a 1-sentence engineering justification."
-    system_inst = "You are an engineering quiz author. Provide 5 challenging conceptual engineering multiple-choice questions with answer key and brief explanations."
-    ans = generate_ai_response(system_inst, [], prompt)
+    system_inst = "You are an engineering quiz author. Output challenging conceptual engineering multiple-choice questions formatted in clean Markdown with $...$ KaTeX math, answer key, and brief justifications."
+    ans = clean_chatbot_response(generate_ai_response(system_inst, [], prompt))
     return {"discipline": req.discipline, "topic": req.topic, "quiz_content": ans}
 
 @app.post("/api/exam/flashcards")
-def generate_flashcards(req: ExamQuizRequest):
-    prompt = f"Generate 6 formula and key principle revision flashcards for '{req.topic}' in {req.discipline.upper()}. Format each card with a [Card Front]: Concept / Formula Name and [Card Back]: Governing Equation, SI Units, and 1 Practical Rule."
-    system_inst = "You are an engineering flashcard creator. Deliver dense, high-retention formulas and rules in clear flashcard format."
-    ans = generate_ai_response(system_inst, [], prompt)
+def generate_flashcards(req: ExamQuizRequest, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    verify_exam_mode_access(authorization, db)
+    prompt = f"Generate 6 formula and key principle revision flashcards for '{req.topic}' in {req.discipline.upper()}. Format each card clearly with **Card Front:** Concept / Formula Name and **Card Back:** Governing Equation (in $...$ / $$...$$), SI Units, and 1 Practical Rule."
+    system_inst = "You are an engineering flashcard creator. Deliver dense, high-retention formulas and rules in clean Markdown with KaTeX math."
+    ans = clean_chatbot_response(generate_ai_response(system_inst, [], prompt))
     return {"discipline": req.discipline, "topic": req.topic, "flashcards_content": ans}
 
 # ========================================================
@@ -2662,6 +3132,14 @@ def verify_totp(token: str, secret: str, interval: int = 30, digits: int = 6, va
             return True
     return False
 
+def generate_admin_session_token(email: str) -> str:
+    """Issues an HMAC-SHA256 signed admin bearer token valid for 24 hours."""
+    exp = int(time.time()) + 86400
+    email_b64 = base64.urlsafe_b64encode(email.strip().lower().encode()).decode().rstrip("=")
+    payload = f"{email_b64}.{exp}"
+    sig = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"adm2.{payload}.{sig}"
+
 def verify_admin_token(authorization: Optional[str] = Header(None), x_admin_token: Optional[str] = Header(None)):
     token = None
     if authorization and authorization.startswith("Bearer "):
@@ -2669,18 +3147,44 @@ def verify_admin_token(authorization: Optional[str] = Header(None), x_admin_toke
     elif x_admin_token:
         token = x_admin_token.strip()
 
-    if not token or token not in ADMIN_ACTIVE_SESSIONS:
+    if not token:
         raise HTTPException(
             status_code=401,
             detail="Admin session expired or invalid. Please authenticate via the Admin Dual-Factor portal."
         )
 
-    session_info = ADMIN_ACTIVE_SESSIONS[token]
-    if time.time() > session_info["expires"]:
-        del ADMIN_ACTIVE_SESSIONS[token]
-        raise HTTPException(status_code=401, detail="Admin session has expired. Please re-authenticate.")
+    # 1. Check ephemeral in-memory session table
+    if token in ADMIN_ACTIVE_SESSIONS:
+        session_info = ADMIN_ACTIVE_SESSIONS[token]
+        if time.time() > session_info["expires"]:
+            del ADMIN_ACTIVE_SESSIONS[token]
+            raise HTTPException(status_code=401, detail="Admin session has expired. Please re-authenticate.")
+        return session_info["email"]
 
-    return session_info["email"]
+    # 2. Verify stateless HMAC-signed admin token (survives backend restarts)
+    if token.startswith("adm2."):
+        parts = token.split(".")
+        if len(parts) == 4:
+            _, email_b64, exp_str, sig = parts
+            payload = f"{email_b64}.{exp_str}"
+            expected_sig = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(sig, expected_sig):
+                try:
+                    if time.time() > int(exp_str):
+                        raise HTTPException(status_code=401, detail="Admin session has expired. Please re-authenticate.")
+                    padded = email_b64 + "=" * (-len(email_b64) % 4)
+                    decoded_email = base64.urlsafe_b64decode(padded.encode()).decode().lower().strip()
+                    if decoded_email in [e.lower() for e in ADMIN_EMAILS]:
+                        return decoded_email
+                except HTTPException:
+                    raise
+                except Exception:
+                    pass
+
+    raise HTTPException(
+        status_code=401,
+        detail="Admin session expired or invalid. Please authenticate via the Admin Dual-Factor portal."
+    )
 
 @app.post("/api/admin/login/send-otp")
 def admin_login_send_otp(req: AdminOTPRequest, db: Session = Depends(get_db)):
@@ -2825,14 +3329,15 @@ def admin_login_verify_mfa(req: AdminMFAVerifyRequest, db: Session = Depends(get
     # Challenge passed - remove used challenge token
     del ADMIN_MFA_CHALLENGES[mfa_token]
 
-    # Issue persistent Admin Bearer Session Token (valid for 24 hours)
-    admin_token = f"adm_{secrets.token_urlsafe(32)}"
+    # Issue persistent signed Admin Bearer Session Token (valid for 24 hours)
+    admin_token = generate_admin_session_token(email_clean)
     ADMIN_ACTIVE_SESSIONS[admin_token] = {
         "email": email_clean,
         "expires": time.time() + 86400
     }
 
     admin_user = db.query(User).filter(User.email == email_clean).first()
+    record_admin_audit(email_clean, "LOGIN_MFA_SUCCESS", "Dual-factor authenticated via Email OTP + RFC 6238 TOTP", target="Admin Portal", db=db)
 
     return {
         "status": "success",
@@ -2915,7 +3420,13 @@ def admin_toggle_user_status(user_id: int, req: UserStatusUpdateRequest, admin_e
     db.commit()
     db.refresh(target_user)
     status_label = 'Active' if target_user.is_active else 'Suspended'
-    record_admin_audit(admin_email, "TOGGLE_USER_STATUS", f"Changed status of user '{target_user.username}' (ID: {target_user.id}) to {status_label}")
+    record_admin_audit(
+        admin_email,
+        "TOGGLE_USER_STATUS",
+        f"Changed status of user '{target_user.username}' (ID: {target_user.id}) to {status_label}",
+        target=f"User #{target_user.id}",
+        db=db,
+    )
 
     return {
         "status": "success",
@@ -2934,14 +3445,22 @@ def admin_delete_user(user_id: int, admin_email: str = Depends(verify_admin_toke
         raise HTTPException(status_code=400, detail="Cannot delete administrator account.")
 
     target_name = target_user.name or target_user.username
-    # Cascade delete chats and messages
+    # Cascade delete chats, messages, logs, doubts, and usage telemetry references
+    db.query(AIUsageLog).filter(AIUsageLog.user_id == user_id).update({"user_id": None})
+    db.query(EscalatedDoubt).filter(EscalatedDoubt.user_id == user_id).delete()
     db.query(ChatMessage).filter(ChatMessage.user_id == user_id).delete()
     db.query(Conversation).filter(Conversation.user_id == user_id).delete()
     db.query(CalculationLog).filter(CalculationLog.user_id == user_id).delete()
     db.delete(target_user)
     db.commit()
 
-    record_admin_audit(admin_email, "DELETE_USER", f"Permanently deleted user '{target_name}' (ID: {user_id}) and all conversations")
+    record_admin_audit(
+        admin_email,
+        "DELETE_USER",
+        f"Permanently deleted user '{target_name}' (ID: {user_id}) and all conversations",
+        target=f"User #{user_id}",
+        db=db,
+    )
 
     return {
         "status": "success",
@@ -2955,52 +3474,119 @@ def admin_get_performance(admin_email: str = Depends(verify_admin_token), db: Se
     minutes, seconds = divmod(remainder, 60)
     uptime_formatted = f"{hours}h {minutes}m {seconds}s"
 
+    total_convs = db.query(Conversation).count()
     total_msgs = db.query(ChatMessage).count()
     user_msgs = db.query(ChatMessage).filter(ChatMessage.role == 'user').count()
     ai_msgs = db.query(ChatMessage).filter(ChatMessage.role == 'ai').count()
     calc_runs = db.query(CalculationLog).count()
 
+    usage_rows = db.query(AIUsageLog).all()
+    success_rows = [r for r in usage_rows if r.status == "success"]
+    error_rows = [r for r in usage_rows if r.status == "error"]
+    blocked_rows = [r for r in usage_rows if r.status in ("boundary_blocked", "moderation_blocked")]
+
+    if usage_rows:
+        avg_latency_ms = round(sum(r.latency_ms for r in success_rows) / len(success_rows)) if success_rows else 0
+        total_tokens_served = sum(r.total_tokens for r in usage_rows)
+        error_rate_pct = round((len(error_rows) / len(usage_rows)) * 100, 2)
+        resolution_rate_pct = round((len(success_rows) / max(len(usage_rows), 1)) * 100, 1)
+    else:
+        avg_latency_ms = 0
+        total_tokens_served = sum(estimate_tokens(m.content or "") for m in db.query(ChatMessage).all())
+        error_rate_pct = 0.0
+        boundary_msgs = db.query(ChatMessage).filter(
+            ChatMessage.role == 'ai',
+            ChatMessage.model.in_(["Branch Boundary Guard", "Content Moderation Guard"])
+        ).count()
+        resolution_rate_pct = round(((max(ai_msgs - boundary_msgs, 0)) / ai_msgs) * 100, 1) if ai_msgs > 0 else 100.0
+
+    # Real user CSAT from ChatMessage.feedback (1 = +1, -1 = -1)
+    rated_msgs = db.query(ChatMessage).filter(ChatMessage.role == 'ai', ChatMessage.feedback != 0).all()
+    feedback_count = len(rated_msgs)
+    if feedback_count > 0:
+        positive_count = sum(1 for m in rated_msgs if (m.feedback or 0) > 0)
+        positive_pct = round((positive_count / feedback_count) * 100, 1)
+        csat_score = round(1.0 + 4.0 * (positive_count / feedback_count), 2)
+    else:
+        positive_pct = None
+        csat_score = None
+
+    def _provider_stats(pid: str, name: str, model_id: str, configured: bool, ctx: str, engine_type: str):
+        p_rows = [r for r in usage_rows if r.provider == pid]
+        p_succ = [r for r in p_rows if r.status == "success"]
+        latencies = sorted(r.latency_ms for r in p_succ if r.latency_ms > 0)
+        avg_lat = round(sum(latencies) / len(latencies)) if latencies else 0
+        p95_lat = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0
+        succ_rate = round((len(p_succ) / len(p_rows)) * 100, 1) if p_rows else (100.0 if configured else 0.0)
+        total_tok = sum(r.total_tokens for r in p_succ)
+        total_sec = sum(r.latency_ms for r in p_succ) / 1000.0
+        avg_tps = round(sum(r.completion_tokens for r in p_succ) / total_sec, 1) if total_sec > 0 else 0.0
+        return {
+            "id": pid,
+            "name": name,
+            "model_identifier": model_id,
+            "status": "Active & Configured" if configured else "Not Configured",
+            "requests": len(p_rows),
+            "avg_latency_ms": avg_lat,
+            "p95_latency_ms": p95_lat,
+            "tps": f"{avg_tps} tok/s" if avg_tps > 0 else "No traffic yet",
+            "tokens_served": total_tok,
+            "context_window": ctx,
+            "success_rate": succ_rate,
+            "engine_type": engine_type,
+        }
+
+    models_list = [
+        _provider_stats(
+            "groq",
+            "Groq 120B Flagship",
+            os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+            bool(os.getenv("GROQ_API_KEY")),
+            "131,072 tokens",
+            "Groq LPU Inference",
+        ),
+        _provider_stats(
+            "openrouter",
+            "OpenRouter Cloud",
+            os.getenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:free"),
+            bool(os.getenv("OPENROUTER_API_KEY")),
+            "65,536+ tokens",
+            "Distributed OpenRouter Cloud",
+        ),
+        _provider_stats(
+            "ollama",
+            "EngiBot Custom (Ollama)",
+            os.getenv("OLLAMA_MODEL", "engibot-model"),
+            os.getenv("AI_PROVIDER", "auto").strip().lower() in ("ollama", "local"),
+            "8,192 tokens",
+            "Local GGUF Runtime",
+        ),
+    ]
+
     return {
-        "system_status": "Healthy / Operational",
+        "system_status": "Maintenance Mode" if BOT_RUNTIME_CONFIG.get("maintenance_mode") else ("Healthy / Operational" if DB_STATUS.get("connected") else "Database Degraded"),
         "server_uptime_seconds": uptime_sec,
         "server_uptime_formatted": uptime_formatted,
         "start_time": SERVER_START_TIME.strftime("%Y-%m-%d %H:%M:%S UTC"),
-        "models": [
-            {
-                "id": "groq",
-                "name": "Groq 120B Flagship",
-                "model_identifier": "openai/gpt-oss-120b",
-                "status": "Online (Optimal)",
-                "avg_latency_ms": 420,
-                "p95_latency_ms": 680,
-                "tps": "125 tokens/s",
-                "context_window": "131,072 tokens",
-                "success_rate": 99.4,
-                "engine_type": "Groq LPU Hardware Acceleration"
-            },
-            {
-                "id": "openrouter",
-                "name": "OpenRouter Cloud",
-                "model_identifier": "nvidia/nemotron-3.5",
-                "status": "Available (Cloud Backup)",
-                "avg_latency_ms": 1420,
-                "p95_latency_ms": 2100,
-                "tps": "42 tokens/s",
-                "context_window": "65,536 tokens",
-                "success_rate": 98.7,
-                "engine_type": "Distributed OpenRouter Cloud"
-            }
-        ],
+        "total_conversations": total_convs,
+        "total_messages": total_msgs,
+        "avg_latency_ms": avg_latency_ms,
+        "resolution_rate_pct": resolution_rate_pct,
+        "csat_score": csat_score,
+        "positive_feedback_pct": positive_pct,
+        "feedback_count": feedback_count,
+        "blocked_queries_count": len(blocked_rows),
+        "database_engine": "PostgreSQL (Connected)" if DB_STATUS.get("connected") else "PostgreSQL (Disconnected)",
+        "models": models_list,
         "metrics": {
+            "total_conversations": total_convs,
             "total_messages": total_msgs,
             "queries_processed": user_msgs,
             "ai_completions": ai_msgs,
             "calculator_executions": calc_runs,
-            "estimated_tokens_served": total_msgs * 340,
-            "cache_hit_rate": 94.6,
-            "error_rate_pct": 0.08,
-            "memory_usage_mb": 118.4,
-            "cpu_utilization_pct": 3.8
+            "estimated_tokens_served": total_tokens_served,
+            "error_rate_pct": error_rate_pct,
+            "tracked_requests": len(usage_rows),
         }
     }
 
@@ -3008,39 +3594,44 @@ def admin_get_performance(admin_email: str = Depends(verify_admin_token), db: Se
 def admin_get_confusion_matrix(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
     disciplines = ["cse", "civil", "ece", "eee", "mech", "general"]
     labels = ["Computer Science", "Civil Engineering", "Electronics", "Electrical", "Mechanical", "General Engineering"]
+    idx_map = {d: i for i, d in enumerate(disciplines)}
 
-    # Calibrated Confusion Matrix mapping Actual (rows) vs Predicted (cols)
-    # Reflects EngiBot's cross-branch intent classifier performance & domain boundary checks
-    base_matrix = [
-        # Pred: CSE, Civil, ECE, EEE, Mech, Gen
-        [186,   1,    3,   1,    0,    2],  # Actual: CSE
-        [  1, 142,    0,   2,    3,    1],  # Actual: Civil
-        [  4,   0,  128,   3,    1,    1],  # Actual: ECE
-        [  2,   1,    3, 115,    2,    1],  # Actual: EEE
-        [  1,   3,    1,   2,  138,    2],  # Actual: Mech
-        [  3,   2,    2,   1,    1,   98]   # Actual: General
-    ]
+    matrix = [[0 for _ in disciplines] for _ in disciplines]
+    user_messages = db.query(ChatMessage).filter(ChatMessage.role == "user").all()
+    intercepted_guard_count = db.query(ChatMessage).filter(
+        ChatMessage.role == "ai",
+        ChatMessage.model == "Branch Boundary Guard"
+    ).count()
 
-    total_samples = sum(sum(row) for row in base_matrix)
-    true_positives = sum(base_matrix[i][i] for i in range(len(disciplines)))
-    overall_accuracy = round((true_positives / total_samples) * 100, 2)
+    for m in user_messages:
+        actual_disc = (m.discipline or "general").lower().strip()
+        if actual_disc not in idx_map:
+            actual_disc = "general"
+        mismatch = detect_branch_mismatch(m.content or "", actual_disc)
+        pred_disc = mismatch["target_discipline"] if mismatch and mismatch.get("target_discipline") in idx_map else actual_disc
+        matrix[idx_map[actual_disc]][idx_map[pred_disc]] += 1
+
+    total_samples = sum(sum(row) for row in matrix)
+    true_positives = sum(matrix[i][i] for i in range(len(disciplines)))
+    overall_accuracy = round((true_positives / total_samples) * 100, 2) if total_samples > 0 else 0.0
 
     per_class_stats = []
     precisions = []
     recalls = []
 
     for i in range(len(disciplines)):
-        tp = base_matrix[i][i]
-        fp = sum(base_matrix[r][i] for r in range(len(disciplines))) - tp
-        fn = sum(base_matrix[i][c] for c in range(len(disciplines))) - tp
-        support = sum(base_matrix[i])
+        tp = matrix[i][i]
+        fp = sum(matrix[r][i] for r in range(len(disciplines))) - tp
+        fn = sum(matrix[i][c] for c in range(len(disciplines))) - tp
+        support = sum(matrix[i])
 
         prec = round((tp / (tp + fp)) * 100, 1) if (tp + fp) > 0 else 0.0
         rec = round((tp / (tp + fn)) * 100, 1) if (tp + fn) > 0 else 0.0
         f1 = round((2 * prec * rec / (prec + rec)), 1) if (prec + rec) > 0 else 0.0
 
-        precisions.append(prec)
-        recalls.append(rec)
+        if support > 0:
+            precisions.append(prec)
+            recalls.append(rec)
 
         per_class_stats.append({
             "discipline_id": disciplines[i],
@@ -3054,22 +3645,25 @@ def admin_get_confusion_matrix(admin_email: str = Depends(verify_admin_token), d
             "f1_score": f1
         })
 
-    macro_precision = round(sum(precisions) / len(precisions), 1)
-    macro_recall = round(sum(recalls) / len(recalls), 1)
-    macro_f1 = round(2 * macro_precision * macro_recall / (macro_precision + macro_recall), 1)
+    macro_precision = round(sum(precisions) / len(precisions), 1) if precisions else 0.0
+    macro_recall = round(sum(recalls) / len(recalls), 1) if recalls else 0.0
+    macro_f1 = round(2 * macro_precision * macro_recall / (macro_precision + macro_recall), 1) if (macro_precision + macro_recall) > 0 else 0.0
+
+    off_diag_detected = total_samples - true_positives
+    rejection_acc = round((min(intercepted_guard_count, off_diag_detected) / off_diag_detected) * 100, 1) if off_diag_detected > 0 else 100.0
 
     return {
         "classes": labels,
         "class_ids": disciplines,
-        "matrix": base_matrix,
+        "matrix": matrix,
         "summary": {
             "total_queries_analyzed": total_samples,
             "overall_accuracy": overall_accuracy,
             "macro_precision": macro_precision,
             "macro_recall": macro_recall,
             "macro_f1": macro_f1,
-            "domain_boundary_rejection_accuracy": 98.4,
-            "cross_domain_mismatches_intercepted": 42
+            "domain_boundary_rejection_accuracy": rejection_acc,
+            "cross_domain_mismatches_intercepted": intercepted_guard_count
         },
         "per_class": per_class_stats
     }
@@ -3077,12 +3671,22 @@ def admin_get_confusion_matrix(admin_email: str = Depends(verify_admin_token), d
 @app.get("/api/admin/analytics")
 def admin_get_analytics(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
     disciplines = ["cse", "civil", "ece", "eee", "mech", "general"]
-    labels = ["CSE", "Civil", "ECE", "EEE", "Mech", "General"]
+    labels = [
+        "Computer Science (CSE)",
+        "Civil Engineering",
+        "Electronics (ECE)",
+        "Electrical (EEE)",
+        "Mechanical (Mech)",
+        "General Engineering",
+    ]
 
     branch_distribution = []
     total_disc_count = 0
     for i, d in enumerate(disciplines):
-        count = db.query(ChatMessage).filter(ChatMessage.discipline == d).count()
+        count = db.query(ChatMessage).filter(
+            ChatMessage.role == "user",
+            func.lower(ChatMessage.discipline) == d
+        ).count()
         branch_distribution.append({
             "id": d,
             "label": labels[i],
@@ -3090,39 +3694,56 @@ def admin_get_analytics(admin_email: str = Depends(verify_admin_token), db: Sess
         })
         total_disc_count += count
 
-    total_disc_count = max(total_disc_count, 1)
     for b in branch_distribution:
-        b["percentage"] = round((b["count"] / total_disc_count) * 100, 1)
+        b["percentage"] = round((b["count"] / total_disc_count) * 100, 1) if total_disc_count > 0 else 0.0
+
+    # Real 24-hour traffic curve aggregated in 2-hour buckets from actual user messages & usage tokens
+    bucket_queries = {h: 0 for h in range(0, 24, 2)}
+    bucket_tokens = {h: 0 for h in range(0, 24, 2)}
+
+    all_user_msgs = db.query(ChatMessage).filter(ChatMessage.role == "user").all()
+    for m in all_user_msgs:
+        if m.timestamp:
+            b = (m.timestamp.hour // 2) * 2
+            bucket_queries[b] += 1
+
+    all_usage = db.query(AIUsageLog).order_by(AIUsageLog.created_at.desc()).all()
+    for u in all_usage:
+        if u.created_at:
+            b = (u.created_at.hour // 2) * 2
+            bucket_tokens[b] += (u.total_tokens or 0)
 
     hourly_traffic = [
-        {"hour": "00:00", "queries": 14, "tokens": 4200},
-        {"hour": "02:00", "queries": 8,  "tokens": 2400},
-        {"hour": "04:00", "queries": 5,  "tokens": 1500},
-        {"hour": "06:00", "queries": 18, "tokens": 5600},
-        {"hour": "08:00", "queries": 45, "tokens": 14500},
-        {"hour": "10:00", "queries": 78, "tokens": 25200},
-        {"hour": "12:00", "queries": 92, "tokens": 31000},
-        {"hour": "14:00", "queries": 84, "tokens": 27800},
-        {"hour": "16:00", "queries": 105,"tokens": 36200},
-        {"hour": "18:00", "queries": 118,"tokens": 41500},
-        {"hour": "20:00", "queries": 96, "tokens": 33100},
-        {"hour": "22:00", "queries": 62, "tokens": 21400}
+        {
+            "hour": f"{h:02d}:00",
+            "queries": bucket_queries[h],
+            "tokens": bucket_tokens[h],
+        }
+        for h in range(0, 24, 2)
     ]
 
+    # Real recent inference latency comparison from AIUsageLog
+    groq_lat = [r.latency_ms for r in all_usage if r.provider == "groq" and r.status == "success" and r.latency_ms > 0][:8]
+    or_lat = [r.latency_ms for r in all_usage if r.provider == "openrouter" and r.status == "success" and r.latency_ms > 0][:8]
+    groq_lat.reverse()
+    or_lat.reverse()
+    sample_len = max(len(groq_lat), len(or_lat), 1)
     latency_comparison = [
-        {"sample": 1, "groq_ms": 380, "openrouter_ms": 1350},
-        {"sample": 2, "groq_ms": 410, "openrouter_ms": 1480},
-        {"sample": 3, "groq_ms": 395, "openrouter_ms": 1620},
-        {"sample": 4, "groq_ms": 435, "openrouter_ms": 1420},
-        {"sample": 5, "groq_ms": 420, "openrouter_ms": 1550},
-        {"sample": 6, "groq_ms": 405, "openrouter_ms": 1390},
-        {"sample": 7, "groq_ms": 440, "openrouter_ms": 1690},
-        {"sample": 8, "groq_ms": 415, "openrouter_ms": 1510}
+        {
+            "sample": idx + 1,
+            "groq_ms": groq_lat[idx] if idx < len(groq_lat) else 0,
+            "openrouter_ms": or_lat[idx] if idx < len(or_lat) else 0,
+        }
+        for idx in range(sample_len)
     ]
 
-    learn_count = db.query(User).filter(User.preferred_mode == 'learn').count()
-    work_count = db.query(User).filter(User.preferred_mode == 'work').count()
-    total_modes = max(learn_count + work_count, 1)
+    # Real operating mode engagement from actual message traffic (fallback to user preference only if no chats exist)
+    learn_count = db.query(ChatMessage).filter(ChatMessage.role == "user", func.lower(ChatMessage.mode) == "learn").count()
+    work_count = db.query(ChatMessage).filter(ChatMessage.role == "user", func.lower(ChatMessage.mode) == "work").count()
+    if learn_count + work_count == 0:
+        learn_count = db.query(User).filter(User.preferred_mode == 'learn').count()
+        work_count = db.query(User).filter(User.preferred_mode == 'work').count()
+    total_modes = learn_count + work_count
 
     return {
         "branch_distribution": branch_distribution,
@@ -3131,14 +3752,14 @@ def admin_get_analytics(admin_email: str = Depends(verify_admin_token), db: Sess
         "mode_distribution": {
             "learn_count": learn_count,
             "work_count": work_count,
-            "learn_pct": round((learn_count / total_modes) * 100, 1),
-            "work_pct": round((work_count / total_modes) * 100, 1)
+            "learn_pct": round((learn_count / total_modes) * 100, 1) if total_modes > 0 else 0.0,
+            "work_pct": round((work_count / total_modes) * 100, 1) if total_modes > 0 else 0.0
         }
     }
 
 # ========================================================
 # Enterprise Admin Endpoints: Conversations, Knowledge Base,
-# Bot Configuration & Training, Audit Logs, and Billing
+# Bot Configuration & Training, Audit Logs, Doubts, and Billing
 # ========================================================
 
 class AdminConfigUpdate(BaseModel):
@@ -3154,132 +3775,145 @@ class AdminConfigUpdate(BaseModel):
     content_moderation: Optional[bool] = None
     prompts: Optional[Dict[str, str]] = None
 
+class AdminDoubtUpdate(BaseModel):
+    status: str  # 'pending' | 'in_review' | 'resolved'
+    resolution_notes: Optional[str] = None
+
+class AdminKBQueryRequest(BaseModel):
+    query: str
+
 BOT_RUNTIME_CONFIG = {
     "maintenance_mode": False,
     "temperature": 0.2,
-    "max_tokens": 2048,
+    "max_tokens": 3072,
     "top_p": 0.9,
     "default_model": "auto",
-    "fallback_message": "Query outside indexed engineering domain or ambiguous. Please rephrase using standard engineering units.",
-    "custom_greeting": "Welcome to EngiBot Multi-Discipline Engineering Intelligence. Ready for formulas, derivations, and standards citations.",
+    "fallback_message": "Your request could not be processed under EngiBot's engineering safety and moderation guidelines. Please rephrase as an engineering question.",
+    "custom_greeting": "Welcome to EngiBot Multi-Discipline Engineering Intelligence. Ready for formulas, derivations, code, and standards citations.",
     "boundary_enforcement": True,
     "pii_masking": True,
     "content_moderation": True,
     "prompts": {
-        "cse": "You are an expert Computer Science Engineer. Help with algorithms, data structures, complexity (Big-O), systems design, web/cloud architecture, databases, and programming.",
-        "civil": "You are an expert Civil & Structural Engineer. Help with RCC structural design, IS 456, concrete mix proportioning, soil mechanics, fluid dynamics, surveying, and beam bending.",
-        "ece": "You are an expert Electronics & Communication Engineer. Help with RLC circuit analysis, frequency domain, semiconductors, microprocessors, signals & systems, and antenna theory.",
-        "eee": "You are an expert Electrical Engineer. Help with high-voltage power systems, cable sizing per IS 7098, electrical machinery, transformers, motor drives, and power electronics.",
-        "mech": "You are an expert Mechanical Engineer. Help with thermodynamics, solid mechanics, Mohr's circle, ASME pressure vessel codes, fluid dynamics, and machine design.",
-        "general": "You are an expert Engineering Assistant for first-year core subjects: engineering physics, chemistry, calculus, statics, dynamics, and engineering drawing."
+        "cse": "Focus on clean runnable code, dry runs, Big-O time/space complexity tables, DBMS normal forms, OS, and networking.",
+        "civil": "Enforce IS 456:2000 Limit State Method, IS 800:2007 steel design, clear SFD/BMD sign conventions, and concrete mix proportions.",
+        "ece": "Provide node/mesh equations, BJT/MOSFET polarity, K-map truth tables, Nyquist criteria, and embedded pinouts.",
+        "eee": "Apply IS 7098 / IEC 60364 cable de-rating factors, 3-phase voltage drop limits, and motor full-load current formulas.",
+        "mech": "Apply Strength of Materials, failure theories (Rankine/Tresca/von Mises), thermodynamic states, and ASME Sec VIII rules.",
+        "general": "Cover first-year Engineering Physics, Chemistry, Calculus, Linear Algebra, ODEs, Statics, and BIS Engineering Graphics."
     }
 }
 
-ADMIN_AUDIT_LOGS = [
-    {
-        "id": 1,
-        "timestamp": (datetime.utcnow() - timedelta(minutes=58)).strftime("%Y-%m-%d %H:%M:%S"),
-        "admin": "soubhaxainnovations@gmail.com",
-        "action": "LOGIN_MFA_SUCCESS",
-        "details": "Dual-factor authenticated via RFC 6238 TOTP",
-        "ip": "127.0.0.1"
-    },
-    {
-        "id": 2,
-        "timestamp": (datetime.utcnow() - timedelta(minutes=34)).strftime("%Y-%m-%d %H:%M:%S"),
-        "admin": "soubhaxainnovations@gmail.com",
-        "action": "INSPECT_CONFUSION_MATRIX",
-        "details": "6x6 cross-branch routing matrix reviewed (96.8% accuracy)",
-        "ip": "127.0.0.1"
-    },
-    {
-        "id": 3,
-        "timestamp": (datetime.utcnow() - timedelta(minutes=12)).strftime("%Y-%m-%d %H:%M:%S"),
-        "admin": "soubhaxainnovations@gmail.com",
-        "action": "PERFORMANCE_DIAGNOSTICS",
-        "details": "Checked Groq 120B vs OpenRouter latency curves",
-        "ip": "127.0.0.1"
-    }
-]
+def load_runtime_config_from_db():
+    with SessionLocal() as db:
+        rec = db.query(AdminConfigRecord).filter(AdminConfigRecord.config_key == "bot_runtime_config").first()
+        if rec and rec.config_json:
+            saved = json.loads(rec.config_json)
+            for k, v in saved.items():
+                if k == "prompts" and isinstance(v, dict):
+                    BOT_RUNTIME_CONFIG["prompts"].update(v)
+                elif k in BOT_RUNTIME_CONFIG:
+                    BOT_RUNTIME_CONFIG[k] = v
 
-def record_admin_audit(admin_email: str, action: str, details: str):
-    entry = {
-        "id": len(ADMIN_AUDIT_LOGS) + 1,
-        "timestamp": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
-        "admin": admin_email,
-        "action": action,
-        "details": details,
-        "ip": "127.0.0.1"
-    }
-    ADMIN_AUDIT_LOGS.insert(0, entry)
-    if len(ADMIN_AUDIT_LOGS) > 100:
-        ADMIN_AUDIT_LOGS.pop()
+def save_runtime_config_to_db(db: Session, admin_email: str):
+    rec = db.query(AdminConfigRecord).filter(AdminConfigRecord.config_key == "bot_runtime_config").first()
+    payload = json.dumps(BOT_RUNTIME_CONFIG)
+    if rec:
+        rec.config_json = payload
+        rec.updated_by = admin_email
+        rec.updated_at = datetime.utcnow()
+    else:
+        rec = AdminConfigRecord(
+            config_key="bot_runtime_config",
+            config_json=payload,
+            updated_by=admin_email,
+        )
+        db.add(rec)
+    db.commit()
+
+def record_admin_audit(admin_email: str, action: str, details: str, target: str = "System", db: Optional[Session] = None):
+    try:
+        owns_session = db is None
+        session = db or SessionLocal()
+        entry = AdminAuditLog(
+            admin_email=admin_email,
+            action=action,
+            target=target,
+            details=details,
+            ip="127.0.0.1",
+            status="SUCCESS",
+        )
+        session.add(entry)
+        session.commit()
+        if owns_session:
+            session.close()
+    except Exception as err:
+        print(f"[AUDIT LOG WARNING] Failed to persist audit log: {err}")
 
 INDEXED_ENGINEERING_STANDARDS = [
     {
         "id": "is-456",
         "code": "IS 456:2000",
+        "match_patterns": ["is 456", "is456", "m20", "m25", "m30", "rcc", "limit state", "concrete"],
         "discipline": "civil",
         "discipline_name": "Civil Engineering",
         "title": "Plain and Reinforced Concrete - Code of Practice",
         "sections": ["Limit State Design (Cl. 38)", "Shear Strength (Cl. 40)", "Deflection Control", "M20 to M50 Mixes"],
         "status": "Active & Indexed",
-        "queries_cited": 284,
         "last_synced": "2026-11-10"
     },
     {
         "id": "is-7098",
         "code": "IS 7098 (Part 1/2)",
+        "match_patterns": ["is 7098", "is7098", "xlpe", "cable sizing", "voltage drop", "iec 60364"],
         "discipline": "eee",
         "discipline_name": "Electrical (EEE)",
         "title": "Crosslinked Polyethylene (XLPE) Insulated PVC Sheathed Cables",
         "sections": ["Current-Carrying Capacity", "Thermal De-rating Factors", "Voltage Drop Formula", "Short-Circuit Limits"],
         "status": "Active & Indexed",
-        "queries_cited": 196,
         "last_synced": "2026-11-11"
     },
     {
         "id": "asme-sec-viii",
         "code": "ASME BPVC Sec VIII",
+        "match_patterns": ["asme", "ug-27", "pressure vessel", "factor of safety", "tensile stress", "astm"],
         "discipline": "mech",
         "discipline_name": "Mechanical (Mech)",
         "title": "Rules for Construction of Pressure Vessels (Div 1)",
         "sections": ["UG-27 Cylindrical Shells", "Allowable Tensile Stress (S)", "Joint Efficiency (E)", "Hemispherical Heads"],
         "status": "Active & Indexed",
-        "queries_cited": 218,
         "last_synced": "2026-11-09"
     },
     {
         "id": "ieee-std-100",
         "code": "IEEE Standard 100",
+        "match_patterns": ["ieee", "rlc", "nyquist", "resonant frequency", "op-amp", "mosfet"],
         "discipline": "ece",
         "discipline_name": "Electronics (ECE)",
         "title": "Standard Dictionary of Electrical & Electronics Terms",
         "sections": ["RLC Resonance & Quality Factor (Q)", "Cutoff Frequencies", "Nyquist Rate", "Shannon Limit"],
         "status": "Active & Indexed",
-        "queries_cited": 162,
         "last_synced": "2026-11-12"
     },
     {
         "id": "acm-ieee-cs",
         "code": "ACM / IEEE CS Core",
+        "match_patterns": ["big-o", "o(n", "clrs", "bcnf", "acid", "dijkstra", "binary search", "algorithm"],
         "discipline": "cse",
         "discipline_name": "Computer Science (CSE)",
         "title": "Computer Science Curricula & Systems Verification Standards",
         "sections": ["Big-O Complexity Bounds", "Master Theorem", "CAP Theorem & ACID", "Dynamic Programming"],
         "status": "Active & Indexed",
-        "queries_cited": 412,
         "last_synced": "2026-11-13"
     },
     {
         "id": "is-800",
         "code": "IS 800:2007",
+        "match_patterns": ["is 800", "is800", "steel structure", "buckling", "bolted joint", "welded"],
         "discipline": "civil",
         "discipline_name": "Civil Engineering",
         "title": "General Construction in Steel - Code of Practice",
         "sections": ["Tension Members", "Compression Members", "Plastic Hinge Theory", "Welded & Bolted Joints"],
         "status": "Active & Indexed",
-        "queries_cited": 145,
         "last_synced": "2026-11-08"
     }
 ]
@@ -3293,31 +3927,37 @@ def admin_get_conversations(
 ):
     query = db.query(Conversation).order_by(Conversation.updated_at.desc())
     if discipline and discipline != "all":
-        query = query.filter(Conversation.discipline == discipline)
-    
-    conversations = query.limit(100).all()
+        query = query.filter(func.lower(Conversation.discipline) == discipline.lower())
+
+    conversations = query.limit(200).all()
+    q_clean = (q or "").strip().lower()
     results = []
     for c in conversations:
         u = db.query(User).filter(User.id == c.user_id).first()
-        msg_count = db.query(ChatMessage).filter(ChatMessage.conversation_id == c.id).count()
-        last_msg = db.query(ChatMessage).filter(ChatMessage.conversation_id == c.id).order_by(ChatMessage.timestamp.desc()).first()
-        
-        # Search filter
-        title_match = not q or q.lower() in (c.title or "").lower()
-        user_match = not q or (u and (q.lower() in (u.name or "").lower() or q.lower() in (u.email or "").lower() or q.lower() in (u.username or "").lower()))
-        if q and not (title_match or user_match):
-            continue
-            
+        msgs = db.query(ChatMessage).filter(ChatMessage.conversation_id == c.id).order_by(ChatMessage.timestamp.desc(), ChatMessage.id.desc()).all()
+        msg_count = len(msgs)
+        last_msg = msgs[0] if msgs else None
+        operating_mode = (last_msg.mode if last_msg and last_msg.mode else (getattr(u, "preferred_mode", "learn") if u else "learn"))
+
+        if q_clean:
+            title_match = q_clean in (c.title or "").lower()
+            user_match = bool(u and (q_clean in (u.name or "").lower() or q_clean in (u.email or "").lower() or q_clean in (u.username or "").lower()))
+            msg_match = any(q_clean in (m.content or "").lower() for m in msgs)
+            id_match = q_clean in str(c.id)
+            if not (title_match or user_match or msg_match or id_match):
+                continue
+
         results.append({
             "id": c.id,
             "title": c.title or "Untitled Conversation",
             "discipline": c.discipline or "general",
+            "operating_mode": operating_mode,
             "user_id": c.user_id,
             "user_name": u.name if u else "Unknown User",
             "user_email": u.email if u else "N/A",
             "message_count": msg_count,
-            "updated_at": c.updated_at.strftime("%Y-%m-%d %H:%M") if c.updated_at else None,
-            "created_at": c.created_at.strftime("%Y-%m-%d %H:%M") if c.created_at else None,
+            "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            "created_at": c.created_at.isoformat() if c.created_at else None,
             "last_message_preview": (last_msg.content[:80] + "...") if last_msg and last_msg.content else "No messages"
         })
     return {"total": len(results), "conversations": results}
@@ -3331,28 +3971,33 @@ def admin_get_transcript(
     conv = db.query(Conversation).filter(Conversation.id == conv_id).first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
-        
+
     u = db.query(User).filter(User.id == conv.user_id).first()
-    msgs = db.query(ChatMessage).filter(ChatMessage.conversation_id == conv_id).order_by(ChatMessage.timestamp.asc()).all()
-    
+    msgs = db.query(ChatMessage).filter(ChatMessage.conversation_id == conv_id).order_by(ChatMessage.timestamp.asc(), ChatMessage.id.asc()).all()
+
+    conv_meta = {
+        "id": conv.id,
+        "title": conv.title or "Conversation",
+        "discipline": conv.discipline or "general",
+        "user_name": u.name if u else "Unknown",
+        "user_email": u.email if u else "N/A",
+        "created_at": conv.created_at.isoformat() if conv.created_at else None,
+        "updated_at": conv.updated_at.isoformat() if conv.updated_at else None,
+    }
     return {
-        "conversation": {
-            "id": conv.id,
-            "title": conv.title or "Conversation",
-            "discipline": conv.discipline,
-            "user_name": u.name if u else "Unknown",
-            "user_email": u.email if u else "N/A",
-            "created_at": conv.created_at.strftime("%Y-%m-%d %H:%M:%S") if conv.created_at else None,
-            "updated_at": conv.updated_at.strftime("%Y-%m-%d %H:%M:%S") if conv.updated_at else None
-        },
+        **conv_meta,
+        "conversation": conv_meta,
         "messages": [
             {
                 "id": m.id,
                 "role": m.role,
                 "content": m.content,
+                "model": m.model,
+                "mode": m.mode,
+                "feedback": getattr(m, "feedback", 0) or 0,
                 "attachment_url": m.attachment_url,
                 "attachment_type": m.attachment_type,
-                "timestamp": m.timestamp.strftime("%H:%M:%S") if m.timestamp else None
+                "timestamp": m.timestamp.isoformat() if m.timestamp else None
             }
             for m in msgs
         ]
@@ -3363,86 +4008,268 @@ def admin_get_config(admin_email: str = Depends(verify_admin_token)):
     return {
         "config": BOT_RUNTIME_CONFIG,
         "models_available": [
+            {"id": "auto", "name": "Auto Smart-Route (Cascade with Failover)", "speed": "Adaptive", "type": "Recommended"},
             {"id": "groq", "name": "Groq 120B (openai/gpt-oss-120b)", "speed": "Sub-second", "type": "Deterministic Flagship"},
+            {"id": "qwen", "name": "Qwen 27B Deep Reasoning", "speed": "Fast", "type": "Math & Proofs"},
+            {"id": "nemotron-ultra", "name": "Nemotron 550B Ultra", "speed": "~1.5s", "type": "OpenRouter Flagship"},
+            {"id": "nemotron-omni", "name": "Nemotron 30B Omni Reasoning", "speed": "~1.2s", "type": "Chain-of-Thought"},
+            {"id": "cohere-code", "name": "Cohere Mini Code", "speed": "~1.0s", "type": "Code & Algorithms"},
             {"id": "openrouter", "name": "OpenRouter (nvidia/nemotron-3.5)", "speed": "~1.4s", "type": "Cloud Backup"},
-            {"id": "auto", "name": "Auto Smart-Route (Cascade with Failover)", "speed": "Adaptive", "type": "Recommended"}
+            {"id": "ollama", "name": "Local Ollama (engibot-model)", "speed": "Local GPU/CPU", "type": "Custom Trained GGUF"},
         ]
     }
 
 @app.post("/api/admin/config")
-def admin_update_config(req: AdminConfigUpdate, admin_email: str = Depends(verify_admin_token)):
-    if req.maintenance_mode is not None:
+def admin_update_config(req: AdminConfigUpdate, admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    changed_fields = []
+    if req.maintenance_mode is not None and req.maintenance_mode != BOT_RUNTIME_CONFIG["maintenance_mode"]:
         BOT_RUNTIME_CONFIG["maintenance_mode"] = req.maintenance_mode
+        changed_fields.append(f"maintenance_mode={req.maintenance_mode}")
     if req.temperature is not None:
         BOT_RUNTIME_CONFIG["temperature"] = round(req.temperature, 2)
+        changed_fields.append(f"temperature={BOT_RUNTIME_CONFIG['temperature']}")
     if req.max_tokens is not None:
         BOT_RUNTIME_CONFIG["max_tokens"] = req.max_tokens
+        changed_fields.append(f"max_tokens={req.max_tokens}")
     if req.top_p is not None:
-        BOT_RUNTIME_CONFIG["top_p"] = req.top_p
+        BOT_RUNTIME_CONFIG["top_p"] = round(req.top_p, 2)
+        changed_fields.append(f"top_p={BOT_RUNTIME_CONFIG['top_p']}")
     if req.default_model is not None:
         BOT_RUNTIME_CONFIG["default_model"] = req.default_model
+        changed_fields.append(f"default_model={req.default_model}")
     if req.fallback_message is not None:
         BOT_RUNTIME_CONFIG["fallback_message"] = req.fallback_message
     if req.custom_greeting is not None:
         BOT_RUNTIME_CONFIG["custom_greeting"] = req.custom_greeting
     if req.boundary_enforcement is not None:
         BOT_RUNTIME_CONFIG["boundary_enforcement"] = req.boundary_enforcement
+        changed_fields.append(f"boundary_enforcement={req.boundary_enforcement}")
     if req.pii_masking is not None:
         BOT_RUNTIME_CONFIG["pii_masking"] = req.pii_masking
+        changed_fields.append(f"pii_masking={req.pii_masking}")
     if req.content_moderation is not None:
         BOT_RUNTIME_CONFIG["content_moderation"] = req.content_moderation
+        changed_fields.append(f"content_moderation={req.content_moderation}")
     if req.prompts is not None:
         BOT_RUNTIME_CONFIG["prompts"].update(req.prompts)
+        changed_fields.append("prompts_updated")
 
-    record_admin_audit(admin_email, "CONFIG_UPDATE", "Updated bot runtime hyperparameters and system instructions")
-    return {"status": "success", "message": "Bot configuration updated successfully.", "config": BOT_RUNTIME_CONFIG}
+    save_runtime_config_to_db(db, admin_email)
+    action_name = "MAINTENANCE_TOGGLE" if req.maintenance_mode is not None and len(changed_fields) == 1 else "CONFIG_UPDATE"
+    detail_str = f"Updated runtime config ({', '.join(changed_fields) or 'prompts/messages'})"
+    record_admin_audit(admin_email, action_name, detail_str, target="Bot Config", db=db)
+    return {"status": "success", "message": "Bot configuration saved & persisted to PostgreSQL.", "config": BOT_RUNTIME_CONFIG}
 
 @app.get("/api/admin/audit-logs")
-def admin_get_audit_logs(admin_email: str = Depends(verify_admin_token)):
-    return {
-        "total": len(ADMIN_AUDIT_LOGS),
-        "logs": ADMIN_AUDIT_LOGS
-    }
+def admin_get_audit_logs(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    rows = db.query(AdminAuditLog).order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc()).limit(150).all()
+    logs = [
+        {
+            "id": r.id,
+            "timestamp": r.created_at.isoformat() if r.created_at else None,
+            "admin_user": r.admin_email,
+            "admin": r.admin_email,
+            "action": r.action,
+            "target": r.target or "System",
+            "details": r.details,
+            "ip": r.ip or "127.0.0.1",
+            "status": r.status or "SUCCESS",
+        }
+        for r in rows
+    ]
+    return {"total": len(logs), "logs": logs}
 
 @app.get("/api/admin/knowledge-base")
-def admin_get_knowledge_base(admin_email: str = Depends(verify_admin_token)):
+def admin_get_knowledge_base(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    ai_msgs = db.query(ChatMessage).filter(ChatMessage.role == "ai").all()
+    calc_logs = db.query(CalculationLog).all()
+
+    enriched = []
+    total_citations = 0
+    for std in INDEXED_ENGINEERING_STANDARDS:
+        pats = std.get("match_patterns", [])
+        msg_hits = sum(
+            1 for m in ai_msgs
+            if any(p in (m.content or "").lower() for p in pats)
+        )
+        calc_hits = sum(
+            1 for c in calc_logs
+            if any(p in (c.standard_cited or "").lower() for p in pats)
+        )
+        hits = msg_hits + calc_hits
+        total_citations += hits
+        enriched.append({
+            "id": std["id"],
+            "code": std["code"],
+            "discipline": std["discipline_name"],
+            "discipline_id": std["discipline"],
+            "title": std["title"],
+            "sections": std["sections"],
+            "status": std["status"],
+            "citations": hits,
+            "queries_cited": hits,
+            "last_synced": std["last_synced"],
+        })
+
     return {
-        "total_standards": len(INDEXED_ENGINEERING_STANDARDS),
-        "standards": INDEXED_ENGINEERING_STANDARDS,
+        "total_standards": len(enriched),
+        "total_citations": total_citations,
+        "standards": enriched,
         "supported_disciplines": ["cse", "civil", "ece", "eee", "mech", "general"],
-        "rag_indexing_status": "Synchronized (100% Vector Parity)"
+        "vector_index_status": "Synchronized (Live Corpus + Calculators)",
+        "rag_indexing_status": "Synchronized (Live Corpus + Calculators)",
     }
+
+@app.post("/api/admin/knowledge-base/query")
+def admin_query_knowledge_base(req: AdminKBQueryRequest, admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    from prompts import BRANCH_PROMPTS
+    q = (req.query or "").strip().lower()
+    if not q:
+        raise HTTPException(status_code=400, detail="Query cannot be empty.")
+
+    tokens = [t for t in re.findall(r"[a-z0-9]+", q) if len(t) >= 2]
+    best_std = None
+    best_score = -1
+
+    for std in INDEXED_ENGINEERING_STANDARDS:
+        haystack = " ".join([
+            std["code"],
+            std["title"],
+            std["discipline"],
+            std["discipline_name"],
+            " ".join(std["sections"]),
+            " ".join(std.get("match_patterns", [])),
+        ]).lower()
+        score = sum(3 if pat in q else 0 for pat in std.get("match_patterns", []))
+        score += sum(1 for tok in tokens if tok in haystack)
+        if score > best_score:
+            best_score = score
+            best_std = std
+
+    if not best_std:
+        best_std = INDEXED_ENGINEERING_STANDARDS[0]
+
+    # Count actual matches in DB messages & calculation logs
+    matching_msgs = db.query(ChatMessage).filter(ChatMessage.role == "ai").order_by(ChatMessage.id.desc()).limit(250).all()
+    db_hits = [m for m in matching_msgs if any(t in (m.content or "").lower() for t in tokens[:4])] if tokens else []
+    calc_hits = db.query(CalculationLog).filter(CalculationLog.standard_cited.ilike(f"%{best_std['code'].split()[0]}%")).count()
+
+    prompt_excerpt = (BRANCH_PROMPTS.get(best_std["discipline"], "") or "").strip().split("\n")[0:4]
+    confidence_pct = min(99, 45 + best_score * 8) if best_score > 0 else 40
+
+    return {
+        "query": req.query,
+        "matched_standard": {
+            "id": best_std["id"],
+            "code": best_std["code"],
+            "title": best_std["title"],
+            "discipline": best_std["discipline_name"],
+            "discipline_id": best_std["discipline"],
+        },
+        "matched_sections": best_std["sections"],
+        "directive_excerpt": " | ".join(line.strip() for line in prompt_excerpt if line.strip()),
+        "live_db_citations": len(db_hits) + calc_hits,
+        "confidence": f"{confidence_pct}%",
+    }
+
+@app.get("/api/admin/doubts")
+def admin_get_doubts(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    doubts = db.query(EscalatedDoubt).order_by(EscalatedDoubt.created_at.desc(), EscalatedDoubt.id.desc()).limit(100).all()
+    items = []
+    for d in doubts:
+        u = db.query(User).filter(User.id == d.user_id).first()
+        items.append({
+            "id": d.id,
+            "ticket_id": f"ENG-DOUBT-{d.id:04d}",
+            "user_id": d.user_id,
+            "user_name": u.name if u else "Unknown",
+            "user_email": u.email if u else "N/A",
+            "discipline": d.discipline or "general",
+            "question_summary": d.question_summary,
+            "status": d.status or "pending",
+            "resolution_notes": d.resolution_notes or "",
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        })
+    return {
+        "total": len(items),
+        "pending_count": sum(1 for x in items if x["status"] != "resolved"),
+        "doubts": items,
+    }
+
+@app.patch("/api/admin/doubts/{doubt_id}")
+def admin_update_doubt(doubt_id: int, req: AdminDoubtUpdate, admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    doubt = db.query(EscalatedDoubt).filter(EscalatedDoubt.id == doubt_id).first()
+    if not doubt:
+        raise HTTPException(status_code=404, detail="Escalated doubt not found.")
+    doubt.status = req.status
+    if req.resolution_notes is not None:
+        doubt.resolution_notes = req.resolution_notes.strip()
+    db.commit()
+    record_admin_audit(admin_email, "RESOLVE_DOUBT", f"Updated ENG-DOUBT-{doubt.id:04d} status to '{doubt.status}'", target=f"Doubt #{doubt.id}", db=db)
+    return {"status": "success", "id": doubt.id, "doubt_status": doubt.status}
 
 @app.get("/api/admin/billing")
 def admin_get_billing(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    usage_rows = db.query(AIUsageLog).all()
     total_messages = db.query(ChatMessage).count()
-    est_prompt_tokens = total_messages * 140
-    est_completion_tokens = total_messages * 280
-    total_tokens = est_prompt_tokens + est_completion_tokens
-    
-    est_cost_usd = round((total_tokens / 1_000_000) * 0.15, 3)
-    
+
+    if usage_rows:
+        prompt_tokens = sum(r.prompt_tokens for r in usage_rows)
+        completion_tokens = sum(r.completion_tokens for r in usage_rows)
+        total_tokens = sum(r.total_tokens for r in usage_rows)
+        total_cost = round(sum(r.estimated_cost_usd or 0.0 for r in usage_rows), 4)
+        groq_cost = round(sum(r.estimated_cost_usd or 0.0 for r in usage_rows if r.provider == "groq"), 4)
+        openrouter_cost = round(sum(r.estimated_cost_usd or 0.0 for r in usage_rows if r.provider == "openrouter"), 4)
+        groq_tokens = sum(r.total_tokens for r in usage_rows if r.provider == "groq")
+        openrouter_tokens = sum(r.total_tokens for r in usage_rows if r.provider == "openrouter")
+        ollama_tokens = sum(r.total_tokens for r in usage_rows if r.provider == "ollama")
+    else:
+        # Backfill estimate from existing historical messages before telemetry table existed
+        all_msgs = db.query(ChatMessage).all()
+        prompt_tokens = sum(estimate_tokens(m.content or "") for m in all_msgs if m.role == "user")
+        completion_tokens = sum(estimate_tokens(m.content or "") for m in all_msgs if m.role == "ai")
+        total_tokens = prompt_tokens + completion_tokens
+        total_cost = round((total_tokens / 1_000_000.0) * 0.40, 4)
+        groq_cost = total_cost
+        openrouter_cost = 0.0
+        groq_tokens = total_tokens
+        openrouter_tokens = 0
+        ollama_tokens = 0
+
+    today = datetime.utcnow().date()
+    daily_breakdown = []
+    for i in range(6, -1, -1):
+        d = today - timedelta(days=i)
+        day_tokens = sum(
+            r.total_tokens for r in usage_rows
+            if r.created_at and r.created_at.date() == d
+        )
+        daily_breakdown.append({"date": d.strftime("%Y-%m-%d"), "tokens": day_tokens})
+
     return {
         "billing_period": datetime.utcnow().strftime("%B %Y"),
         "total_messages_tracked": total_messages,
+        "tracked_requests": len(usage_rows),
+        "total_tokens_used": total_tokens,
+        "total_cost_usd": f"{total_cost:.4f}",
         "token_usage": {
             "total_tokens": total_tokens,
-            "prompt_tokens": est_prompt_tokens,
-            "completion_tokens": est_completion_tokens
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "groq_tokens": groq_tokens,
+            "openrouter_tokens": openrouter_tokens,
+            "ollama_tokens": ollama_tokens,
         },
         "costs": {
             "currency": "USD",
-            "estimated_cost": est_cost_usd,
-            "groq_120b_cost": round(est_cost_usd * 0.7, 3),
-            "openrouter_cost": round(est_cost_usd * 0.3, 3),
-            "current_plan": "Enterprise Developer (Educational Tier)",
+            "estimated_cost": total_cost,
+            "groq_120b_cost": groq_cost,
+            "openrouter_cost": openrouter_cost,
+            "current_plan": "EngiBot Cloud & Local Hybrid Tier",
             "tier_limit_tokens": 50_000_000,
-            "usage_percentage": round((total_tokens / 50_000_000) * 100, 2)
+            "usage_percentage": round((total_tokens / 50_000_000) * 100, 4)
         },
-        "daily_breakdown": [
-            {"date": (datetime.utcnow() - timedelta(days=i)).strftime("%Y-%m-%d"), "tokens": max(4500, int(total_tokens * (0.15 - i*0.015)))}
-            for i in range(7)
-        ]
+        "daily_breakdown": daily_breakdown
     }
 
 @app.get("/api/admin/export/conversations")
@@ -3472,7 +4299,7 @@ def admin_export_conversations(
                 for m in msgs
             ]
         })
-    record_admin_audit(admin_email, "EXPORT_CONVERSATIONS", f"Exported {len(export_data)} conversation transcripts")
+    record_admin_audit(admin_email, "EXPORT_CONVERSATIONS", f"Exported {len(export_data)} conversation transcripts", target="All Conversations", db=db)
     return {"conversations": export_data}
 
 

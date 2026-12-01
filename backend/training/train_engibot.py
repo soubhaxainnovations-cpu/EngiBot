@@ -1,0 +1,245 @@
+"""
+EngiBot QLoRA Fine-Tuning & GGUF Export Pipeline
+Fine-tunes an open-weights instruction model (default: Qwen/Qwen2.5-3B-Instruct or
+Qwen/Qwen2.5-7B-Instruct) on backend/training/data/engibot_train.jsonl so it adopts
+EngiBot's ChatGPT-style engineering structure, KaTeX math, tables, and SI units,
+then optionally exports a Q4_K_M .gguf file directly to backend/models/custom-model.gguf
+for Ollama (`ollama create engibot-model -f backend/models/Modelfile`).
+
+Requires a CUDA GPU (works cleanly on Google Colab T4 16GB or local NVIDIA GPU).
+
+Usage:
+    python backend/training/train_engibot.py --base-model Qwen/Qwen2.5-3B-Instruct --epochs 3 --export-gguf
+"""
+import argparse
+import json
+from pathlib import Path
+
+TRAINING_DIR = Path(__file__).resolve().parent
+DEFAULT_TRAIN_FILE = TRAINING_DIR / "data" / "engibot_train.jsonl"
+DEFAULT_EVAL_FILE = TRAINING_DIR / "data" / "engibot_eval.jsonl"
+DEFAULT_OUTPUT_DIR = TRAINING_DIR / "checkpoints" / "engibot-lora"
+DEFAULT_GGUF_DIR = TRAINING_DIR.parent / "models"
+
+
+def load_jsonl(path: Path):
+    rows = []
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
+def train_with_unsloth(args, train_rows, eval_rows):
+    from datasets import Dataset
+    from unsloth import FastLanguageModel
+    from trl import SFTTrainer
+    from transformers import TrainingArguments
+
+    model, tokenizer = FastLanguageModel.from_pretrained(
+        model_name=args.base_model,
+        max_seq_length=args.max_seq_len,
+        dtype=None,
+        load_in_4bit=True,
+    )
+
+    model = FastLanguageModel.get_peft_model(
+        model,
+        r=args.lora_r,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        lora_alpha=args.lora_alpha,
+        lora_dropout=0.0,
+        bias="none",
+        use_gradient_checkpointing="unsloth",
+        random_state=42,
+    )
+
+    def format_chat(example):
+        text = tokenizer.apply_chat_template(
+            example["messages"],
+            tokenize=False,
+            add_generation_prompt=False,
+        )
+        return {"text": text}
+
+    train_ds = Dataset.from_list(train_rows).map(format_chat)
+    eval_ds = Dataset.from_list(eval_rows).map(format_chat) if eval_rows else None
+
+    trainer = SFTTrainer(
+        model=model,
+        tokenizer=tokenizer,
+        train_dataset=train_ds,
+        eval_dataset=eval_ds,
+        dataset_text_field="text",
+        max_seq_length=args.max_seq_len,
+        dataset_num_proc=2,
+        packing=False,
+        args=TrainingArguments(
+            output_dir=args.output_dir,
+            per_device_train_batch_size=args.batch_size,
+            gradient_accumulation_steps=args.grad_accum,
+            warmup_ratio=0.05,
+            num_train_epochs=args.epochs,
+            learning_rate=args.lr,
+            fp16=not _supports_bf16(),
+            bf16=_supports_bf16(),
+            logging_steps=5,
+            save_strategy="epoch",
+            optim="adamw_8bit",
+            weight_decay=0.01,
+            lr_scheduler_type="cosine",
+            seed=42,
+            report_to="none",
+        ),
+    )
+
+    trainer.train()
+    model.save_pretrained(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    print(f"[TRAIN COMPLETE] Saved LoRA adapter to {args.output_dir}")
+
+    if args.export_gguf:
+        gguf_dir = Path(args.gguf_dir)
+        gguf_dir.mkdir(parents=True, exist_ok=True)
+        print(f"[EXPORTING GGUF] Quantizing ({args.quantization}) into {gguf_dir} ...")
+        model.save_pretrained_gguf(
+            str(gguf_dir),
+            tokenizer,
+            quantization_method=args.quantization,
+        )
+        # Ensure Modelfile target filename `custom-model.gguf` exists
+        gguf_files = sorted(gguf_dir.glob("*.gguf"), key=lambda p: p.stat().st_mtime, reverse=True)
+        target_gguf = gguf_dir / "custom-model.gguf"
+        if gguf_files and not target_gguf.exists():
+            gguf_files[0].rename(target_gguf)
+        print(f"[GGUF READY] Model exported for Ollama: {target_gguf}")
+        print("Next step: cd backend/models && ollama create engibot-model -f Modelfile")
+
+
+def train_with_trl_fallback(args, train_rows, eval_rows):
+    import torch
+    from datasets import Dataset
+    from peft import LoraConfig
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TrainingArguments
+    from trl import SFTTrainer
+
+    bnb_config = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16 if _supports_bf16() else torch.float16,
+        bnb_4bit_use_double_quant=True,
+    )
+
+    tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+
+    model = AutoModelForCausalLM.from_pretrained(
+        args.base_model,
+        quantization_config=bnb_config,
+        device_map="auto",
+        trust_remote_code=True,
+    )
+
+    peft_config = LoraConfig(
+        r=args.lora_r,
+        lora_alpha=args.lora_alpha,
+        lora_dropout=0.05,
+        bias="none",
+        task_type="CAUSAL_LM",
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    )
+
+    def format_chat(example):
+        return {
+            "text": tokenizer.apply_chat_template(
+                example["messages"], tokenize=False, add_generation_prompt=False
+            )
+        }
+
+    train_ds = Dataset.from_list(train_rows).map(format_chat)
+    eval_ds = Dataset.from_list(eval_rows).map(format_chat) if eval_rows else None
+
+    trainer = SFTTrainer(
+        model=model,
+        tokenizer=tokenizer,
+        train_dataset=train_ds,
+        eval_dataset=eval_ds,
+        peft_config=peft_config,
+        dataset_text_field="text",
+        max_seq_length=args.max_seq_len,
+        args=TrainingArguments(
+            output_dir=args.output_dir,
+            per_device_train_batch_size=args.batch_size,
+            gradient_accumulation_steps=args.grad_accum,
+            num_train_epochs=args.epochs,
+            learning_rate=args.lr,
+            fp16=not _supports_bf16(),
+            bf16=_supports_bf16(),
+            logging_steps=5,
+            save_strategy="epoch",
+            lr_scheduler_type="cosine",
+            report_to="none",
+        ),
+    )
+
+    trainer.train()
+    trainer.save_model(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    print(f"[TRAIN COMPLETE] Saved LoRA adapter to {args.output_dir}")
+    if args.export_gguf:
+        print(
+            "[INFO] Install `unsloth` or convert via `llama.cpp/convert_hf_to_gguf.py` "
+            "after merging LoRA weights to produce backend/models/custom-model.gguf."
+        )
+
+
+def _supports_bf16() -> bool:
+    try:
+        import torch
+        return torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    except Exception:
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fine-tune EngiBot with QLoRA")
+    parser.add_argument("--base-model", type=str, default="Qwen/Qwen2.5-3B-Instruct")
+    parser.add_argument("--train-file", type=str, default=str(DEFAULT_TRAIN_FILE))
+    parser.add_argument("--eval-file", type=str, default=str(DEFAULT_EVAL_FILE))
+    parser.add_argument("--output-dir", type=str, default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument("--gguf-dir", type=str, default=str(DEFAULT_GGUF_DIR))
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--grad-accum", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--max-seq-len", type=int, default=4096)
+    parser.add_argument("--lora-r", type=int, default=16)
+    parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--quantization", type=str, default="q4_k_m")
+    parser.add_argument("--export-gguf", action="store_true")
+    args = parser.parse_args()
+
+    train_path = Path(args.train_file)
+    if not train_path.exists():
+        raise FileNotFoundError(
+            f"Training file not found: {train_path}. Run `python backend/training/build_dataset.py` first."
+        )
+
+    train_rows = load_jsonl(train_path)
+    eval_path = Path(args.eval_file)
+    eval_rows = load_jsonl(eval_path) if eval_path.exists() else []
+    print(f"[DATASET] Loaded {len(train_rows)} train samples, {len(eval_rows)} eval samples.")
+
+    try:
+        import unsloth  # noqa: F401
+        print("[ENGINE] Using Unsloth fast QLoRA + GGUF exporter.")
+        train_with_unsloth(args, train_rows, eval_rows)
+    except ImportError:
+        print("[ENGINE] Unsloth not found; falling back to standard PEFT + TRL SFTTrainer.")
+        train_with_trl_fallback(args, train_rows, eval_rows)
+
+
+if __name__ == "__main__":
+    main()

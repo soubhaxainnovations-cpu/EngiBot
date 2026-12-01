@@ -60,13 +60,15 @@ echo.
 echo Creating temporary Modelfile for !MODEL_NAME!...
 (
     echo FROM "!GGUF_FILE!"
-    echo PARAMETER temperature 0.7
+    echo PARAMETER temperature 0.25
     echo PARAMETER top_p 0.9
+    echo PARAMETER top_k 40
     echo PARAMETER repeat_penalty 1.1
+    echo PARAMETER num_ctx 8192
     echo PARAMETER stop "<|im_end|>"
     echo PARAMETER stop "<end_of_turn>"
     echo PARAMETER stop "</s>"
-    echo SYSTEM """You are EngiBot, an expert AI Engineering Assistant specializing in Computer Science, Civil, Electronics, Electrical, and Mechanical Engineering."""
+    echo SYSTEM """You are EngiBot, an expert AI Engineering Assistant across CSE, Civil, ECE, EEE, Mechanical, and General Engineering. Deliver structured ChatGPT-style Markdown solutions with KaTeX math ($...$ / $$...$$), tagged code blocks, Markdown comparison tables, explicit SI units, and accurate standards citations."""
 ) > "%~dp0TempModelfile"
 
 echo.

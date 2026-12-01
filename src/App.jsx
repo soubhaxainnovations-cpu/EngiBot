@@ -7,9 +7,10 @@ import {
   Paperclip, Mic, MicOff, Volume2, VolumeX, FileText, Image, Video, Download,
   BookOpen, Briefcase, Calculator, GraduationCap, FileCheck, Award,
   Shield, BarChart3, Users, Search, Power, Clock, TrendingUp, Lock,
-  SlidersHorizontal, CreditCard, Server, QrCode, Copy
+  SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
+import ChatMessageMarkdown from './components/ChatMessageMarkdown'
 import './App.css'
 
 const formatFileSize = (bytes) => {
@@ -17,67 +18,6 @@ const formatFileSize = (bytes) => {
   if (bytes < 1024) return bytes + ' B'
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
-}
-
-const cleanDisplayMessage = (text) => {
-  if (!text) return ''
-  let cleaned = text
-    .replace(/\\boxed\{([^}]+)\}/g, '$1')
-    .replace(/\\(?:mathbf|mathit|mathrm|textbf|textit|text)\{([^}]+)\}/g, '$1')
-    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1 / $2)')
-    .replace(/\\times/g, '*')
-    .replace(/\\cdot/g, '*')
-    .replace(/\\div/g, '/')
-    .replace(/\\sum(?:_\{[^}]*\}|\^[^{\s]*|\{[^}]*\})*/g, 'Sum of ')
-    .replace(/\\int(?:_\{[^}]*\}|\^[^{\s]*|\{[^}]*\})*/g, 'Integral of ')
-    .replace(/\\(?:quad|qquad|left|right|displaystyle)\b/g, ' ')
-    .replace(/_\{([^}]+)\}/g, '_$1')
-    .replace(/\^\{([^}]+)\}/g, '^$1')
-    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
-    .replace(/\\\[([\s\S]*?)\\\]/g, '$1')
-    .replace(/\\\(([\s\S]*?)\\\)/g, '$1')
-    .replace(/(?<!\$)\$(?!\$)(.*?)\$/g, '$1')
-    .replace(/\\[a-zA-Z]+/g, '')
-    .replace(/\{([^{}]+)\}/g, '$1')
-    .replace(/[{}]/g, '')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/(?<!\*)\*(?!\*)(.*?)\*/g, '$1')
-    .replace(/\*/g, '')
-    .replace(/__(.*?)__/g, '$1')
-    .replace(/__/g, '')
-    .replace(/\|\|/g, ' ')
-    .replace(/^-{2,}\s*$/gm, '')
-    .replace(/--+/g, ' - ')
-    .replace(/(?<!https:)(?<!http:)\/\//g, ' / ')
-    .replace(/^#{1,6}\s*/gm, '')
-    .replace(/\\/g, '')
-    .replace(/<br\s*\/?>/gi, ' ')
-
-  // Convert tables to clean bullet rows
-  const lines = cleaned.split('\n')
-  const cleanLines = []
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (/^\s*\|?\s*[-:]+[-| :]+\|?\s*$/.test(trimmed)) {
-      continue
-    }
-    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      const cells = trimmed.slice(1, -1).split('|').map(c => c.trim()).filter(Boolean)
-      if (cells.length > 0) {
-        cleanLines.push(' - ' + cells.join(' : '))
-        continue
-      }
-    }
-    if (trimmed.split('|').length >= 3) {
-      const cells = trimmed.split('|').map(c => c.trim()).filter(Boolean)
-      if (cells.length > 0) {
-        cleanLines.push(' - ' + cells.join(' : '))
-        continue
-      }
-    }
-    cleanLines.push(line)
-  }
-  return cleanLines.join('\n').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 const MODEL_OPTIONS = [
@@ -157,6 +97,17 @@ const MODEL_OPTIONS = [
     badge: '🌐 Cloud Throughput',
     badgeClass: 'badge-openrouter',
     description: 'High-throughput cloud backup. Great for conceptual explanations & syllabus Q&A.'
+  },
+  {
+    id: 'ollama',
+    name: 'EngiBot Custom (Local Ollama)',
+    shortName: 'Custom Local',
+    subtitle: 'Ollama • Fine-Tuned .gguf',
+    icon: Server,
+    color: '#14b8a6',
+    badge: '🛠️ Custom Trained',
+    badgeClass: 'badge-ultra',
+    description: 'Runs your locally trained engibot-model (.gguf) via Ollama with automatic cloud fallback if offline.'
   }
 ]
 
@@ -406,7 +357,9 @@ function App() {
   // Administrator Control Center & Dual-Factor Auth State
   // ==========================================
   const [showAdminModal, setShowAdminModal] = useState(false)
-  const [adminToken, setAdminToken] = useState('')
+  const [adminToken, setAdminToken] = useState(() => {
+    try { return localStorage.getItem('engibot_admin_token') || ''; } catch { return ''; }
+  })
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false)
   const [adminAuthEmail, setAdminAuthEmail] = useState('')
   const [adminLoginStep, setAdminLoginStep] = useState('email') // 'email' | 'otp' | 'mfa'
@@ -420,6 +373,13 @@ function App() {
   const [adminAuthLoading, setAdminAuthLoading] = useState(false)
   const [adminAuthAlert, setAdminAuthAlert] = useState(null)
   const [adminCountdown, setAdminCountdown] = useState(0)
+
+  // Public Platform Config (Maintenance Mode + Custom Greeting)
+  const [platformConfig, setPlatformConfig] = useState({
+    maintenance_mode: false,
+    custom_greeting: '',
+    default_model: 'auto'
+  })
 
   // Enterprise Admin Control Center Tabs & Modules Data
   const [adminTab, setAdminTab] = useState('analytics') // 'analytics' | 'config' | 'conversations' | 'users' | 'kb' | 'security' | 'billing'
@@ -436,7 +396,7 @@ function App() {
   const [adminConfigData, setAdminConfigData] = useState(null)
   const [adminConfigForm, setAdminConfigForm] = useState({
     temperature: 0.2,
-    max_tokens: 2048,
+    max_tokens: 3072,
     top_p: 0.9,
     default_model: 'auto',
     fallback_message: '',
@@ -450,8 +410,9 @@ function App() {
   const [adminActivePromptBranch, setAdminActivePromptBranch] = useState('cse')
   const [adminConfigSaving, setAdminConfigSaving] = useState(false)
 
-  // Module 3: Conversation Management & Transcripts State
+  // Module 3: Conversation Management, Transcripts & Escalated Doubts State
   const [adminConversationsData, setAdminConversationsData] = useState([])
+  const [adminDoubtsData, setAdminDoubtsData] = useState([])
   const [adminSelectedTranscript, setAdminSelectedTranscript] = useState(null)
   const [adminTranscriptLoading, setAdminTranscriptLoading] = useState(false)
   const [adminConvSearch, setAdminConvSearch] = useState('')
@@ -479,6 +440,20 @@ function App() {
     return () => clearInterval(timer);
   }, [adminCountdown]);
 
+  // Fetch public platform config and verify persisted admin session on mount
+  useEffect(() => {
+    fetch(`${API_BASE}/api/platform/config`)
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data) setPlatformConfig(data);
+      })
+      .catch(() => {});
+    if (adminToken) {
+      verifyAdminSession(adminToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Session verification for active admin token
   const verifyAdminSession = async (token = adminToken) => {
     if (!token) {
@@ -494,7 +469,7 @@ function App() {
       if (res.ok) {
         const data = await res.json();
         setIsAdminAuthenticated(true);
-        setAdminAuthEmail(data.admin_email || 'soubhaxainnovations@gmail.com');
+        setAdminAuthEmail(data.email || data.admin_email || 'soubhaxainnovations@gmail.com');
         return true;
       } else {
         setIsAdminAuthenticated(false);
@@ -508,34 +483,60 @@ function App() {
     }
   };
 
+  const handleAdminAuthExpired = () => {
+    setIsAdminAuthenticated(false);
+    setAdminToken('');
+    try { localStorage.removeItem('engibot_admin_token'); } catch {}
+    setAdminLoginStep('email');
+    setAdminAuthAlert({ type: 'error', message: 'Admin session expired. Please re-authenticate via Dual-Factor MFA.' });
+  };
+
   // Fetch admin dashboard data based on active tab
-  const fetchAdminData = async (tabToFetch = adminTab, token = adminToken) => {
+  const fetchAdminData = async (tabToFetch = adminTab, token = adminToken, convSearchOverride = null, convDiscOverride = null) => {
     const activeTok = token || adminToken;
     if (!activeTok) return;
     setAdminLoadingData(true);
     setAdminActionNotice(null);
     try {
       const headers = { 'Authorization': `Bearer ${activeTok}` };
+      const checkUnauthorized = (res) => {
+        if (res && res.status === 401) {
+          handleAdminAuthExpired();
+          return true;
+        }
+        return false;
+      };
+
       if (tabToFetch === 'analytics') {
-        const [perfRes, cmRes, anaRes, usersRes] = await Promise.all([
+        const [perfRes, cmRes, anaRes, usersRes, cfgRes] = await Promise.all([
           fetch(`${API_BASE}/api/admin/performance`, { headers }),
           fetch(`${API_BASE}/api/admin/confusion-matrix`, { headers }),
           fetch(`${API_BASE}/api/admin/analytics`, { headers }),
-          fetch(`${API_BASE}/api/admin/users`, { headers })
+          fetch(`${API_BASE}/api/admin/users`, { headers }),
+          fetch(`${API_BASE}/api/admin/config`, { headers })
         ]);
+        if ([perfRes, cmRes, anaRes, usersRes, cfgRes].some(checkUnauthorized)) return;
         if (perfRes.ok) setAdminPerformanceData(await perfRes.json());
         if (cmRes.ok) setAdminConfusionData(await cmRes.json());
         if (anaRes.ok) setAdminAnalyticsData(await anaRes.json());
         if (usersRes.ok) setAdminUsersData(await usersRes.json());
+        if (cfgRes.ok) {
+          const cfgData = await cfgRes.json();
+          setAdminConfigData(cfgData);
+          if (cfgData.config) {
+            setAdminConfigForm(prev => ({ ...prev, ...cfgData.config, prompts: cfgData.config.prompts || {} }));
+          }
+        }
       } else if (tabToFetch === 'config') {
         const res = await fetch(`${API_BASE}/api/admin/config`, { headers });
+        if (checkUnauthorized(res)) return;
         if (res.ok) {
           const data = await res.json();
           setAdminConfigData(data);
           if (data.config) {
             setAdminConfigForm({
               temperature: data.config.temperature ?? 0.2,
-              max_tokens: data.config.max_tokens ?? 2048,
+              max_tokens: data.config.max_tokens ?? 3072,
               top_p: data.config.top_p ?? 0.9,
               default_model: data.config.default_model ?? 'auto',
               fallback_message: data.config.fallback_message ?? '',
@@ -549,36 +550,67 @@ function App() {
           }
         }
       } else if (tabToFetch === 'conversations') {
+        const qVal = convSearchOverride !== null ? convSearchOverride : adminConvSearch;
+        const dVal = convDiscOverride !== null ? convDiscOverride : adminConvDiscipline;
         let url = `${API_BASE}/api/admin/conversations?`;
-        if (adminConvSearch) url += `q=${encodeURIComponent(adminConvSearch)}&`;
-        if (adminConvDiscipline !== 'all') url += `discipline=${encodeURIComponent(adminConvDiscipline)}`;
-        const res = await fetch(url, { headers });
-        if (res.ok) {
-          const data = await res.json();
+        if (qVal) url += `q=${encodeURIComponent(qVal)}&`;
+        if (dVal && dVal !== 'all') url += `discipline=${encodeURIComponent(dVal)}`;
+        const [convRes, doubtsRes] = await Promise.all([
+          fetch(url, { headers }),
+          fetch(`${API_BASE}/api/admin/doubts`, { headers })
+        ]);
+        if (checkUnauthorized(convRes) || checkUnauthorized(doubtsRes)) return;
+        if (convRes.ok) {
+          const data = await convRes.json();
           setAdminConversationsData(data.conversations || []);
+        }
+        if (doubtsRes.ok) {
+          const dData = await doubtsRes.json();
+          setAdminDoubtsData(dData.doubts || []);
         }
       } else if (tabToFetch === 'users') {
         const res = await fetch(`${API_BASE}/api/admin/users`, { headers });
+        if (checkUnauthorized(res)) return;
         if (res.ok) setAdminUsersData(await res.json());
       } else if (tabToFetch === 'kb') {
         const res = await fetch(`${API_BASE}/api/admin/knowledge-base`, { headers });
+        if (checkUnauthorized(res)) return;
         if (res.ok) setAdminKbData(await res.json());
       } else if (tabToFetch === 'security') {
-        const res = await fetch(`${API_BASE}/api/admin/audit-logs`, { headers });
-        if (res.ok) {
-          const data = await res.json();
+        const [logsRes, cfgRes] = await Promise.all([
+          fetch(`${API_BASE}/api/admin/audit-logs`, { headers }),
+          fetch(`${API_BASE}/api/admin/config`, { headers })
+        ]);
+        if (checkUnauthorized(logsRes) || checkUnauthorized(cfgRes)) return;
+        if (logsRes.ok) {
+          const data = await logsRes.json();
           setAdminAuditLogsData(data.logs || []);
         }
+        if (cfgRes.ok) {
+          const cfgData = await cfgRes.json();
+          if (cfgData.config) {
+            setAdminConfigForm(prev => ({ ...prev, ...cfgData.config, prompts: cfgData.config.prompts || {} }));
+          }
+        }
       } else if (tabToFetch === 'billing') {
-        const [billRes, perfRes] = await Promise.all([
+        const [billRes, perfRes, cfgRes] = await Promise.all([
           fetch(`${API_BASE}/api/admin/billing`, { headers }),
-          fetch(`${API_BASE}/api/admin/performance`, { headers })
+          fetch(`${API_BASE}/api/admin/performance`, { headers }),
+          fetch(`${API_BASE}/api/admin/config`, { headers })
         ]);
+        if ([billRes, perfRes, cfgRes].some(checkUnauthorized)) return;
         if (billRes.ok) setAdminBillingData(await billRes.json());
         if (perfRes.ok) setAdminPerformanceData(await perfRes.json());
+        if (cfgRes.ok) {
+          const cfgData = await cfgRes.json();
+          if (cfgData.config) {
+            setAdminConfigForm(prev => ({ ...prev, ...cfgData.config, prompts: cfgData.config.prompts || {} }));
+          }
+        }
       }
     } catch (err) {
       console.error("Failed to fetch admin data:", err);
+      setAdminActionNotice({ type: 'error', message: 'Failed to load admin telemetry from server.' });
     } finally {
       setAdminLoadingData(false);
     }
@@ -601,13 +633,25 @@ function App() {
         },
         body: JSON.stringify(adminConfigForm)
       });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
       const data = await res.json();
       if (res.ok) {
-        setAdminActionNotice({ type: 'success', message: 'Bot configuration & engineering prompt settings saved successfully!' });
+        if (data.config) {
+          setAdminConfigForm(prev => ({ ...prev, ...data.config, prompts: data.config.prompts || {} }));
+          setPlatformConfig({
+            maintenance_mode: !!data.config.maintenance_mode,
+            custom_greeting: data.config.custom_greeting || '',
+            default_model: data.config.default_model || 'auto',
+          });
+        }
+        setAdminActionNotice({ type: 'success', message: data.message || 'Bot configuration & engineering prompt settings saved!' });
       } else {
         setAdminActionNotice({ type: 'error', message: data.detail || 'Failed to save configuration.' });
       }
-    } catch (err) {
+    } catch {
       setAdminActionNotice({ type: 'error', message: 'Error saving configuration.' });
     } finally {
       setAdminConfigSaving(false);
@@ -620,6 +664,10 @@ function App() {
       const res = await fetch(`${API_BASE}/api/admin/conversations/${convId}/transcript`, {
         headers: { 'Authorization': `Bearer ${adminToken}` }
       });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         setAdminSelectedTranscript(data);
@@ -631,11 +679,38 @@ function App() {
     }
   };
 
+  const handleResolveDoubt = async (doubtId, nextStatus) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/doubts/${doubtId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
+      if (res.ok) {
+        setAdminDoubtsData(prev => prev.map(d => (d.id === doubtId ? { ...d, status: nextStatus } : d)));
+        setAdminActionNotice({ type: 'success', message: `Doubt ticket marked as ${nextStatus}.` });
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Failed to update escalated doubt status.' });
+    }
+  };
+
   const handleExportConversations = async () => {
     try {
       const res = await fetch(`${API_BASE}/api/admin/export/conversations`, {
         headers: { 'Authorization': `Bearer ${adminToken}` }
       });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         const jsonStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(data, null, 2));
@@ -647,7 +722,7 @@ function App() {
         downloadAnchor.remove();
         setAdminActionNotice({ type: 'success', message: 'All conversation transcripts exported successfully (JSON).' });
       }
-    } catch (err) {
+    } catch {
       setAdminActionNotice({ type: 'error', message: 'Failed to export conversations.' });
     }
   };
@@ -664,7 +739,12 @@ function App() {
         },
         body: JSON.stringify({ maintenance_mode: newMode })
       });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
       if (res.ok) {
+        setPlatformConfig(prev => ({ ...prev, maintenance_mode: newMode }));
         setAdminActionNotice({ 
           type: 'success', 
           message: newMode ? 'System status switched to Maintenance Mode.' : 'Bot returned to Active Online Status.' 
@@ -673,43 +753,36 @@ function App() {
     } catch {}
   };
 
-  const handleTestKbQuery = (e) => {
+  const handleTestKbQuery = async (e) => {
     if (e) e.preventDefault();
     if (!adminKbQuery.trim()) return;
-    const q = adminKbQuery.toLowerCase();
-    const standards = adminKbData?.standards || [];
-    let matched = standards.find(s => 
-      s.code.toLowerCase().includes(q) || 
-      s.title.toLowerCase().includes(q) || 
-      s.discipline.toLowerCase().includes(q) ||
-      (s.sections && s.sections.some(sec => sec.toLowerCase().includes(q)))
-    );
-    if (!matched) {
-      if (q.includes('concrete') || q.includes('beam') || q.includes('slab') || q.includes('rcc') || q.includes('column') || q.includes('mix')) {
-        matched = standards.find(s => s.code.includes('IS 456'));
-      } else if (q.includes('cable') || q.includes('current') || q.includes('power') || q.includes('voltage') || q.includes('xlpe')) {
-        matched = standards.find(s => s.code.includes('IS 7098'));
-      } else if (q.includes('pressure') || q.includes('boiler') || q.includes('stress') || q.includes('vessel') || q.includes('asme')) {
-        matched = standards.find(s => s.code.includes('ASME'));
-      } else if (q.includes('signal') || q.includes('antenna') || q.includes('frequency') || q.includes('vlsi') || q.includes('ieee')) {
-        matched = standards.find(s => s.code.includes('IEEE 100'));
-      } else if (q.includes('steel') || q.includes('truss') || q.includes('weld') || q.includes('is 800')) {
-        matched = standards.find(s => s.code.includes('IS 800'));
-      } else {
-        matched = standards.find(s => s.code.includes('ACM/IEEE')) || standards[0];
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/knowledge-base/query`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({ query: adminKbQuery.trim() })
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
       }
+      if (res.ok) {
+        const data = await res.json();
+        setAdminKbQueryResult({
+          query: data.query,
+          matchedStandard: data.matched_standard,
+          clause: (data.matched_sections || []).join(' • '),
+          snippet: data.directive_excerpt || 'Matched from active engineering directives.',
+          confidence: data.confidence,
+          liveCitations: data.live_db_citations ?? 0
+        });
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Failed to query backend Knowledge Base.' });
     }
-    setAdminKbQueryResult({
-      query: adminKbQuery,
-      matchedStandard: matched,
-      clause: matched?.code.includes('IS 456') ? 'Clause 6.1.2 & Table 2 (Characteristic Compressive Strength)' :
-              matched?.code.includes('IS 7098') ? 'Clause 16.2 & Table 4 (Current Carrying Capacities for XLPE)' :
-              matched?.code.includes('ASME') ? 'Section VIII Division 1 UG-27 (Cylindrical Shell Under Internal Pressure)' :
-              matched?.code.includes('IS 800') ? 'Section 5 & Table 7 (Allowable Tensile Stresses for Steel Members)' :
-              matched?.code.includes('IEEE') ? 'IEEE Std 100-2000 Technical Terminology Standard Dictionary' : 'Curricula Core CS-AL: Algorithms & Complexity',
-      snippet: `Deterministic standard clause extracted from local vector repository. Vector cosine similarity: 0.948. Standard is cited automatically in student/engineer responses.`,
-      confidence: '94.8%'
-    });
   };
 
   const handleAdminSendOtp = async (e) => {
@@ -797,11 +870,11 @@ function App() {
       });
       const data = await res.json();
       if (res.ok && data.status === 'success') {
-        const token = data.admin_token;
+        const token = data.admin_token || data.token;
         setAdminToken(token);
         try { localStorage.setItem('engibot_admin_token', token); } catch {}
         setIsAdminAuthenticated(true);
-        setAdminAuthEmail(data.admin_email || 'soubhaxainnovations@gmail.com');
+        setAdminAuthEmail(data.admin?.email || data.email || data.admin_email || 'soubhaxainnovations@gmail.com');
         setAdminAuthAlert(null);
         setAdminLoginStep('email');
         setAdminOtpInput('');
@@ -809,7 +882,7 @@ function App() {
         setAdminMfaToken('');
         setAdminTotpUri('');
         setAdminTotpSecret('');
-        fetchAdminData('users', token);
+        fetchAdminData(adminTab, token);
       } else {
         setAdminAuthAlert({ type: 'error', message: data.detail || 'Invalid Authenticator code. Check your Google Authenticator app and try again.' });
       }
@@ -829,6 +902,26 @@ function App() {
     setAdminMfaInput('');
     setAdminMfaToken('');
     setAdminAuthAlert(null);
+  };
+
+  const handleMessageFeedback = async (messageId, msgIndex, rating) => {
+    if (!messageId || !user?.id) return;
+    const prevRating = messages[msgIndex]?.feedback || 0;
+    const nextRating = prevRating === rating ? 0 : rating;
+    setMessages(prev => prev.map((m, idx) => (idx === msgIndex ? { ...m, feedback: nextRating } : m)));
+    try {
+      const res = await fetch(`${API_BASE}/api/messages/${messageId}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ user_id: user.id, feedback: nextRating })
+      });
+      if (!res.ok) {
+        setMessages(prev => prev.map((m, idx) => (idx === msgIndex ? { ...m, feedback: prevRating } : m)));
+      }
+    } catch (err) {
+      console.error('Failed to submit feedback:', err);
+      setMessages(prev => prev.map((m, idx) => (idx === msgIndex ? { ...m, feedback: prevRating } : m)));
+    }
   };
 
   const handleToggleUserStatus = async (targetUser) => {
@@ -920,6 +1013,31 @@ function App() {
   // Helper to attach signed bearer session token to authenticated requests
   const getAuthHeaders = () => {
     return user?.token ? { 'Authorization': `Bearer ${user.token}` } : {};
+  };
+
+  const isWorkMode = activeMode === 'work' || user?.preferred_mode === 'work';
+
+  useEffect(() => {
+    if (isWorkMode && showExamModal) {
+      setShowExamModal(false);
+    }
+  }, [isWorkMode, showExamModal]);
+
+  const applyAuthenticatedSession = (data) => {
+    setUser(data);
+    localStorage.setItem('chat_user', JSON.stringify(data));
+    if (data?.discipline) {
+      const found = DISCIPLINES.find(d => d.id === data.discipline);
+      if (found) setActiveDiscipline(found);
+    }
+    const nextMode = data?.preferred_mode === 'work' ? 'work' : 'learn';
+    setActiveMode(nextMode);
+    try { localStorage.setItem('engibot_mode', nextMode); } catch {}
+    if (nextMode === 'work') {
+      setShowExamModal(false);
+    }
+    setAuthAlert(null);
+    setIsServerOffline(false);
   };
 
   // Select and load a conversation session
@@ -1065,6 +1183,10 @@ function App() {
   };
 
   const handleRunExamTool = async () => {
+    if (isWorkMode) {
+      setShowExamModal(false);
+      return;
+    }
     setExamLoading(true);
     setExamResult(null);
     try {
@@ -1081,10 +1203,17 @@ function App() {
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify(payload)
       });
-      if (!res.ok) throw new Error("Failed to generate exam material");
+      if (!res.ok) {
+        let errDetail = 'Failed to generate exam material';
+        try {
+          const errJson = await res.json();
+          errDetail = errJson?.detail || errDetail;
+        } catch {}
+        throw new Error(errDetail);
+      }
       const data = await res.json();
       setExamResult(data.pyq_content || data.quiz_content || data.flashcards_content);
     } catch (e) {
@@ -1368,7 +1497,8 @@ function App() {
       .replace(/```[\s\S]*?```/g, ' Code snippet omitted. ')
       .replace(/`([^`]+)`/g, '$1')
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/[*#_~>]/g, ' ')
+      .replace(/\$\$?([^$]+)\$\$?/g, '$1')
+      .replace(/[*#_~>\\{}]/g, ' ')
       .replace(/https?:\/\/\S+/g, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -1695,14 +1825,7 @@ function App() {
       }
 
       // Successful verification
-      setUser(data)
-      localStorage.setItem('chat_user', JSON.stringify(data))
-      if (data.discipline) {
-        const found = DISCIPLINES.find(d => d.id === data.discipline)
-        if (found) setActiveDiscipline(found)
-      }
-      setAuthAlert(null)
-      setIsServerOffline(false)
+      applyAuthenticatedSession(data)
     } catch (err) {
       console.error(err)
       const isConnectionErr = err.message === 'Failed to fetch' || err.message?.includes('NetworkError') || err.name === 'TypeError';
@@ -1921,18 +2044,7 @@ function App() {
       }
 
       // Successful registration & verification!
-      setUser(data)
-      localStorage.setItem('chat_user', JSON.stringify(data))
-      if (data.discipline) {
-        const found = DISCIPLINES.find(d => d.id === data.discipline)
-        if (found) setActiveDiscipline(found)
-      }
-      if (data.preferred_mode) {
-        setActiveMode(data.preferred_mode)
-        try { localStorage.setItem('engibot_mode', data.preferred_mode); } catch {}
-      }
-      setAuthAlert(null)
-      setIsServerOffline(false)
+      applyAuthenticatedSession(data)
     } catch (err) {
       console.error(err)
       const isConnectionErr = err.message === 'Failed to fetch' || err.message?.includes('NetworkError') || err.name === 'TypeError' || err.message?.includes('JSON');
@@ -1970,13 +2082,7 @@ function App() {
         throw new Error(data.detail || 'Authentication failed')
       }
 
-      setUser(data)
-      localStorage.setItem('chat_user', JSON.stringify(data))
-      if (data.discipline) {
-        const found = DISCIPLINES.find(d => d.id === data.discipline)
-        if (found) setActiveDiscipline(found)
-      }
-      setIsServerOffline(false)
+      applyAuthenticatedSession(data)
     } catch (err) {
       console.error(err)
       const isConnectionErr = err.message === 'Failed to fetch' || err.message?.includes('NetworkError') || err.name === 'TypeError';
@@ -2083,6 +2189,9 @@ function App() {
   const handleLogout = () => {
     setUser(null)
     localStorage.removeItem('chat_user')
+    try { localStorage.removeItem('engibot_mode'); } catch {}
+    setActiveMode('learn')
+    setShowExamModal(false)
     setMessages([])
     setConversations([])
     setCurrentConversationId(null)
@@ -2159,8 +2268,6 @@ function App() {
     setIsLoading(true)
 
     try {
-      const systemInstruction = activeDiscipline.prompt;
-      
       const res = await fetch(`${API_BASE}/api/chat`, {
         method: 'POST',
         headers: {
@@ -2171,7 +2278,7 @@ function App() {
           conversation_id: currentConversationId,
           message: sentMessage,
           discipline: activeDiscipline.id,
-          system_instruction: systemInstruction,
+          system_instruction: '',
           mode: activeMode,
           language: language,
           attachment_url: fileUrl,
@@ -2196,9 +2303,11 @@ function App() {
       
       const data = await res.json();
       const botMessage = { 
+        id: data.message_id,
         role: 'ai', 
         content: data.response, 
         model_used: data.model_used,
+        feedback: 0,
         attachment_url: data.attachment_url,
         attachment_type: data.attachment_type,
         file_name: data.file_name,
@@ -2642,7 +2751,7 @@ function App() {
                       <span>Total Conversations</span>
                       <MessageSquare size={18} className="kpi-icon blue" />
                     </div>
-                    <div className="admin-kpi-value">{adminPerformanceData?.total_conversations ?? 142}</div>
+                    <div className="admin-kpi-value">{adminPerformanceData?.total_conversations ?? adminPerformanceData?.metrics?.total_conversations ?? 0}</div>
                     <div className="admin-kpi-subtext">Engaged student & engineer sessions</div>
                   </div>
                   <div className="admin-kpi-card">
@@ -2650,40 +2759,52 @@ function App() {
                       <span>Total Messages Handled</span>
                       <Zap size={18} className="kpi-icon amber" />
                     </div>
-                    <div className="admin-kpi-value">{adminPerformanceData?.total_messages ?? (adminPerformanceData?.metrics?.queries_processed ?? 1284)}</div>
-                    <div className="admin-kpi-subtext">Processed across all branches</div>
+                    <div className="admin-kpi-value">{adminPerformanceData?.total_messages ?? adminPerformanceData?.metrics?.total_messages ?? 0}</div>
+                    <div className="admin-kpi-subtext">{adminPerformanceData?.metrics?.queries_processed ?? 0} user prompts • {adminPerformanceData?.metrics?.calculator_executions ?? 0} calcs</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
                       <span>Active Verified Users</span>
                       <Users size={18} className="kpi-icon green" />
                     </div>
-                    <div className="admin-kpi-value">{adminUsersData?.active_users ?? 48}</div>
-                    <div className="admin-kpi-subtext">Total registered: {adminUsersData?.total_users ?? 52}</div>
+                    <div className="admin-kpi-value">{adminUsersData?.active_users ?? 0}</div>
+                    <div className="admin-kpi-subtext">Total registered: {adminUsersData?.total_users ?? 0}</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
                       <span>Query Resolution Rate</span>
                       <CheckCircle2 size={18} className="kpi-icon green" />
                     </div>
-                    <div className="admin-kpi-value" style={{ color: '#16a34a' }}>96.4%</div>
-                    <div className="admin-kpi-subtext">Fallback / didn't understand: 3.6%</div>
+                    <div className="admin-kpi-value" style={{ color: '#16a34a' }}>
+                      {adminPerformanceData?.resolution_rate_pct != null ? `${adminPerformanceData.resolution_rate_pct}%` : '—'}
+                    </div>
+                    <div className="admin-kpi-subtext">
+                      Guard blocks: {adminPerformanceData?.blocked_queries_count ?? 0} • Errors: {adminPerformanceData?.metrics?.error_rate_pct ?? 0}%
+                    </div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
                       <span>Avg Inference Latency</span>
                       <Clock size={18} className="kpi-icon purple" />
                     </div>
-                    <div className="admin-kpi-value">{adminPerformanceData?.avg_latency_ms ? `${adminPerformanceData.avg_latency_ms}ms` : '395ms'}</div>
-                    <div className="admin-kpi-subtext">Groq 120B sub-second LPU throughput</div>
+                    <div className="admin-kpi-value">
+                      {adminPerformanceData?.avg_latency_ms > 0 ? `${adminPerformanceData.avg_latency_ms}ms` : 'No data yet'}
+                    </div>
+                    <div className="admin-kpi-subtext">{adminPerformanceData?.metrics?.tracked_requests ?? 0} tracked AI inference requests</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
                       <span>User Satisfaction (CSAT)</span>
                       <Sparkles size={18} className="kpi-icon amber" />
                     </div>
-                    <div className="admin-kpi-value" style={{ color: '#f59e0b' }}>4.85 / 5.0 ⭐</div>
-                    <div className="admin-kpi-subtext">97% positive thumbs-up rating</div>
+                    <div className="admin-kpi-value" style={{ color: '#f59e0b' }}>
+                      {adminPerformanceData?.csat_score != null ? `${adminPerformanceData.csat_score} / 5.0 ⭐` : 'No ratings yet'}
+                    </div>
+                    <div className="admin-kpi-subtext">
+                      {adminPerformanceData?.feedback_count > 0
+                        ? `${adminPerformanceData.positive_feedback_pct}% positive (${adminPerformanceData.feedback_count} rated)`
+                        : 'Waiting for user 👍 / 👎 ratings'}
+                    </div>
                   </div>
                 </div>
 
@@ -2701,22 +2822,16 @@ function App() {
 
                     <div className="admin-svg-container">
                       {(() => {
-                        const traffic = adminAnalyticsData?.hourly_traffic || [
-                          { hour: "00:00", queries: 14 },
-                          { hour: "02:00", queries: 8 },
-                          { hour: "04:00", queries: 5 },
-                          { hour: "06:00", queries: 18 },
-                          { hour: "08:00", queries: 45 },
-                          { hour: "10:00", queries: 78 },
-                          { hour: "12:00", queries: 92 },
-                          { hour: "14:00", queries: 84 },
-                          { hour: "16:00", queries: 105 },
-                          { hour: "18:00", queries: 118 },
-                          { hour: "20:00", queries: 96 },
-                          { hour: "22:00", queries: 62 }
-                        ];
+                        const traffic = adminAnalyticsData?.hourly_traffic || [];
+                        if (traffic.length === 0) {
+                          return (
+                            <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                              No hourly query traffic recorded yet.
+                            </div>
+                          );
+                        }
 
-                        const maxQ = Math.max(...traffic.map(t => t.queries), 120);
+                        const maxQ = Math.max(...traffic.map(t => t.queries), 10);
                         const width = 560;
                         const height = 180;
                         const padL = 40;
@@ -2727,7 +2842,7 @@ function App() {
                         const chartH = height - padT - padB;
 
                         const points = traffic.map((t, i) => {
-                          const x = padL + (i / (traffic.length - 1)) * chartW;
+                          const x = padL + (i / Math.max(traffic.length - 1, 1)) * chartW;
                           const y = padT + chartH - (t.queries / maxQ) * chartH;
                           return { x, y, ...t };
                         });
@@ -2788,18 +2903,17 @@ function App() {
 
                     <div className="admin-svg-container">
                       {(() => {
-                        const latency = adminAnalyticsData?.latency_comparison || [
-                          { sample: 1, groq_ms: 380, openrouter_ms: 1350 },
-                          { sample: 2, groq_ms: 410, openrouter_ms: 1480 },
-                          { sample: 3, groq_ms: 395, openrouter_ms: 1620 },
-                          { sample: 4, groq_ms: 435, openrouter_ms: 1420 },
-                          { sample: 5, groq_ms: 420, openrouter_ms: 1550 },
-                          { sample: 6, groq_ms: 405, openrouter_ms: 1390 },
-                          { sample: 7, groq_ms: 440, openrouter_ms: 1690 },
-                          { sample: 8, groq_ms: 415, openrouter_ms: 1510 }
-                        ];
+                        const latency = adminAnalyticsData?.latency_comparison || [];
+                        const hasRealLatency = latency.some(d => (d.groq_ms || 0) > 0 || (d.openrouter_ms || 0) > 0);
+                        if (!latency.length || !hasRealLatency) {
+                          return (
+                            <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                              No AI inference latency telemetry recorded yet. Send chat prompts to measure latency.
+                            </div>
+                          );
+                        }
 
-                        const maxMs = 2000;
+                        const maxMs = Math.max(...latency.map(d => Math.max(d.groq_ms || 0, d.openrouter_ms || 0)), 500);
                         const width = 560;
                         const height = 180;
                         const padL = 45;
@@ -2810,15 +2924,15 @@ function App() {
                         const chartH = height - padT - padB;
 
                         const groqPoints = latency.map((d, i) => {
-                          const x = padL + (i / (latency.length - 1)) * chartW;
-                          const y = padT + chartH - (d.groq_ms / maxMs) * chartH;
-                          return { x, y, val: d.groq_ms };
+                          const x = padL + (i / Math.max(latency.length - 1, 1)) * chartW;
+                          const y = padT + chartH - ((d.groq_ms || 0) / maxMs) * chartH;
+                          return { x, y, val: d.groq_ms || 0 };
                         });
 
                         const orPoints = latency.map((d, i) => {
-                          const x = padL + (i / (latency.length - 1)) * chartW;
-                          const y = padT + chartH - (d.openrouter_ms / maxMs) * chartH;
-                          return { x, y, val: d.openrouter_ms };
+                          const x = padL + (i / Math.max(latency.length - 1, 1)) * chartW;
+                          const y = padT + chartH - ((d.openrouter_ms || 0) / maxMs) * chartH;
+                          return { x, y, val: d.openrouter_ms || 0 };
                         });
 
                         const groqD = groqPoints.reduce((acc, p, i) => i === 0 ? `M ${p.x} ${p.y}` : `${acc} L ${p.x} ${p.y}`, '');
@@ -2826,8 +2940,9 @@ function App() {
 
                         return (
                           <svg viewBox={`0 0 ${width} ${height}`} className="admin-chart-svg">
-                            {[0, 500, 1000, 1500, 2000].map((ms, idx) => {
-                              const y = padT + chartH * (1 - ms / maxMs);
+                            {[0, 0.25, 0.5, 0.75, 1].map((ratio, idx) => {
+                              const ms = Math.round(maxMs * ratio);
+                              const y = padT + chartH * (1 - ratio);
                               return (
                                 <g key={idx}>
                                   <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
@@ -2846,7 +2961,7 @@ function App() {
                               <circle key={idx} cx={p.x} cy={p.y} r="3.5" fill="#3b82f6" stroke="#ffffff" strokeWidth="1.5" />
                             ))}
                             {latency.map((d, i) => {
-                              const x = padL + (i / (latency.length - 1)) * chartW;
+                              const x = padL + (i / Math.max(latency.length - 1, 1)) * chartW;
                               return (
                                 <text key={i} x={x} y={height - 8} textAnchor="middle" fontSize="9" fill="#64748b">
                                   #{d.sample}
@@ -2870,27 +2985,26 @@ function App() {
                     </div>
 
                     <div className="admin-branch-bars">
-                      {(adminAnalyticsData?.branch_distribution || [
-                        { id: 'cse', label: 'Computer Science (CSE)', count: 184, percentage: 38.2 },
-                        { id: 'mech', label: 'Mechanical (Mech)', count: 96, percentage: 20.0 },
-                        { id: 'civil', label: 'Civil Engineering', count: 74, percentage: 15.4 },
-                        { id: 'ece', label: 'Electronics (ECE)', count: 58, percentage: 12.0 },
-                        { id: 'eee', label: 'Electrical (EEE)', count: 42, percentage: 8.7 },
-                        { id: 'general', label: 'General Engineering', count: 27, percentage: 5.7 }
-                      ]).map((b) => (
-                        <div key={b.id} className="admin-branch-bar-item">
-                          <div className="bar-labels">
-                            <span className="bar-name">{b.label}</span>
-                            <span className="bar-stat"><strong>{b.count}</strong> queries ({b.percentage}%)</span>
-                          </div>
-                          <div className="bar-track">
-                            <div 
-                              className={`bar-fill branch-fill-${b.id}`} 
-                              style={{ width: `${Math.max(b.percentage, 4)}%` }}
-                            ></div>
-                          </div>
+                      {(adminAnalyticsData?.branch_distribution || []).length === 0 ? (
+                        <div style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                          No branch query distribution recorded yet.
                         </div>
-                      ))}
+                      ) : (
+                        adminAnalyticsData.branch_distribution.map((b) => (
+                          <div key={b.id} className="admin-branch-bar-item">
+                            <div className="bar-labels">
+                              <span className="bar-name">{b.label}</span>
+                              <span className="bar-stat"><strong>{b.count}</strong> queries ({b.percentage}%)</span>
+                            </div>
+                            <div className="bar-track">
+                              <div 
+                                className={`bar-fill branch-fill-${b.id}`} 
+                                style={{ width: `${b.percentage > 0 ? Math.max(b.percentage, 4) : 0}%` }}
+                              ></div>
+                            </div>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
 
@@ -2908,12 +3022,12 @@ function App() {
                       <div className="mode-donut-wrap">
                         {(() => {
                           const mData = adminAnalyticsData?.mode_distribution || {
-                            learn_pct: 68.5,
-                            work_pct: 31.5,
-                            learn_count: 54,
-                            work_count: 25
+                            learn_pct: 0,
+                            work_pct: 0,
+                            learn_count: 0,
+                            work_count: 0
                           };
-                          const lPct = mData.learn_pct || 68.5;
+                          const lPct = mData.learn_pct ?? 0;
                           const strokeDasharray = `${lPct} ${100 - lPct}`;
                           return (
                             <div className="donut-box">
@@ -2952,7 +3066,7 @@ function App() {
                             <p>Syllabus learning, exam prep & step-by-step tutoring</p>
                           </div>
                           <span className="mode-badge-pct">
-                            {adminAnalyticsData?.mode_distribution?.learn_pct ?? 68.5}%
+                            {adminAnalyticsData?.mode_distribution?.learn_pct ?? 0}% ({adminAnalyticsData?.mode_distribution?.learn_count ?? 0})
                           </span>
                         </div>
                         <div className="mode-legend-row">
@@ -2962,7 +3076,7 @@ function App() {
                             <p>Fast calculations, code citations & deterministic logs</p>
                           </div>
                           <span className="mode-badge-pct">
-                            {adminAnalyticsData?.mode_distribution?.work_pct ?? 31.5}%
+                            {adminAnalyticsData?.mode_distribution?.work_pct ?? 0}% ({adminAnalyticsData?.mode_distribution?.work_count ?? 0})
                           </span>
                         </div>
                       </div>
@@ -2984,24 +3098,30 @@ function App() {
                               <span className="cm-corner-actual">Actual \</span>
                               <span className="cm-corner-pred">Predicted</span>
                             </th>
-                            {(adminConfusionData?.classes || ['CSE', 'Civil', 'ECE', 'EEE', 'Mech', 'General']).map((cls, idx) => (
-                              <th key={idx} className="cm-col-header">
-                                <span className={`disc-pill disc-${cls.toLowerCase()}`}>{cls}</span>
-                              </th>
-                            ))}
+                            {(adminConfusionData?.classes || ['CSE', 'Civil', 'ECE', 'EEE', 'Mech', 'General']).map((cls, idx) => {
+                              const clsId = adminConfusionData?.class_ids?.[idx] || cls.split(' ')[0].toLowerCase();
+                              return (
+                                <th key={idx} className="cm-col-header">
+                                  <span className={`disc-pill disc-${clsId}`}>{clsId.toUpperCase()}</span>
+                                </th>
+                              );
+                            })}
                           </tr>
                         </thead>
                         <tbody>
                           {(() => {
-                            const matrix = adminConfusionData?.matrix || [
-                              [142, 2, 1, 0, 3, 2],
-                              [1, 124, 0, 1, 4, 2],
-                              [2, 0, 128, 4, 1, 2],
-                              [0, 1, 5, 115, 2, 1],
-                              [2, 3, 1, 1, 138, 2],
-                              [3, 2, 2, 1, 1, 98]
-                            ];
+                            const matrix = adminConfusionData?.matrix || [];
                             const classes = adminConfusionData?.classes || ['CSE', 'Civil', 'ECE', 'EEE', 'Mech', 'General'];
+
+                            if (matrix.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan={classes.length + 1} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-secondary)' }}>
+                                    No confusion matrix telemetry collected yet.
+                                  </td>
+                                </tr>
+                              );
+                            }
 
                             return matrix.map((row, rIdx) => (
                               <tr key={rIdx}>
@@ -3055,38 +3175,39 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {(adminConfusionData?.per_class || [
-                          { discipline_id: 'cse', name: 'CSE', support: 150, precision: 92.8, recall: 94.7, f1_score: 93.7 },
-                          { discipline_id: 'civil', name: 'Civil', support: 132, precision: 93.9, recall: 93.9, f1_score: 93.9 },
-                          { discipline_id: 'ece', name: 'ECE', support: 137, precision: 92.8, recall: 93.4, f1_score: 93.1 },
-                          { discipline_id: 'eee', name: 'EEE', support: 124, precision: 92.7, recall: 92.7, f1_score: 92.7 },
-                          { discipline_id: 'mech', name: 'Mech', support: 147, precision: 94.5, recall: 93.9, f1_score: 94.2 },
-                          { discipline_id: 'general', name: 'General', support: 107, precision: 94.2, recall: 91.6, f1_score: 92.9 }
-                        ]).map((item, idx) => (
-                          <tr key={idx}>
-                            <td>
-                              <span className={`disc-badge disc-${item.discipline_id}`}>
-                                {item.name}
-                              </span>
-                            </td>
-                            <td>{item.support}</td>
-                            <td>
-                              <div className="cm-score-cell">
-                                <span>{item.precision}%</span>
-                                <div className="cm-bar"><div style={{ width: `${item.precision}%` }}></div></div>
-                              </div>
-                            </td>
-                            <td>
-                              <div className="cm-score-cell">
-                                <span>{item.recall}%</span>
-                                <div className="cm-bar"><div style={{ width: `${item.recall}%` }}></div></div>
-                              </div>
-                            </td>
-                            <td>
-                              <strong style={{ color: '#2563eb' }}>{item.f1_score}%</strong>
+                        {(adminConfusionData?.per_class || []).length === 0 ? (
+                          <tr>
+                            <td colSpan={5} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-secondary)' }}>
+                              No per-branch classification telemetry yet.
                             </td>
                           </tr>
-                        ))}
+                        ) : (
+                          adminConfusionData.per_class.map((item, idx) => (
+                            <tr key={idx}>
+                              <td>
+                                <span className={`disc-badge disc-${item.discipline_id}`}>
+                                  {item.name}
+                                </span>
+                              </td>
+                              <td>{item.support}</td>
+                              <td>
+                                <div className="cm-score-cell">
+                                  <span>{item.precision}%</span>
+                                  <div className="cm-bar"><div style={{ width: `${item.precision}%` }}></div></div>
+                                </div>
+                              </td>
+                              <td>
+                                <div className="cm-score-cell">
+                                  <span>{item.recall}%</span>
+                                  <div className="cm-bar"><div style={{ width: `${item.recall}%` }}></div></div>
+                                </div>
+                              </td>
+                              <td>
+                                <strong style={{ color: '#2563eb' }}>{item.f1_score}%</strong>
+                              </td>
+                            </tr>
+                          ))
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -3119,9 +3240,22 @@ function App() {
                             onChange={(e) => setAdminConfigForm(prev => ({ ...prev, default_model: e.target.value }))}
                             className="admin-select-input"
                           >
-                            <option value="auto">Auto-Select (Groq 120B Flagship with OpenRouter Backup)</option>
-                            <option value="groq">Groq 120B (openai/gpt-oss-120b - Ultra Fast LPU)</option>
-                            <option value="openrouter">OpenRouter (Distributed Cloud Model Failover)</option>
+                            {adminConfigData?.models_available?.length ? (
+                              adminConfigData.models_available.map(m => (
+                                <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
+                              ))
+                            ) : (
+                              <>
+                                <option value="auto">Auto-Select (Groq 120B Flagship with OpenRouter Backup)</option>
+                                <option value="groq">Groq 120B (openai/gpt-oss-120b)</option>
+                                <option value="qwen">Qwen 3 32B (Groq LPU)</option>
+                                <option value="nemotron-ultra">NVIDIA Nemotron 3.5 Ultra (OpenRouter)</option>
+                                <option value="nemotron-omni">NVIDIA Nemotron 3.5 Nano VL (OpenRouter)</option>
+                                <option value="cohere-code">Cohere Command A Reasoning (OpenRouter)</option>
+                                <option value="openrouter">OpenRouter Cloud Backup</option>
+                                <option value="ollama">EngiBot Custom (Ollama Local)</option>
+                              </>
+                            )}
                           </select>
                         </div>
 
@@ -3329,12 +3463,23 @@ function App() {
                     <Search size={15} />
                     <input
                       type="text"
-                      placeholder="Search transcripts by question, user name, or email..."
+                      placeholder="Search transcripts by question, user name, or email (press Enter to query DB)..."
                       value={adminConvSearch}
                       onChange={(e) => setAdminConvSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          fetchAdminData('conversations', adminToken, e.target.value, adminConvDiscipline);
+                        }
+                      }}
                     />
                     {adminConvSearch && (
-                      <button className="search-clear-btn" onClick={() => setAdminConvSearch('')}>
+                      <button
+                        className="search-clear-btn"
+                        onClick={() => {
+                          setAdminConvSearch('');
+                          fetchAdminData('conversations', adminToken, '', adminConvDiscipline);
+                        }}
+                      >
                         <X size={13} />
                       </button>
                     )}
@@ -3344,7 +3489,11 @@ function App() {
                     <label>Branch:</label>
                     <select
                       value={adminConvDiscipline}
-                      onChange={(e) => setAdminConvDiscipline(e.target.value)}
+                      onChange={(e) => {
+                        const nextDisc = e.target.value;
+                        setAdminConvDiscipline(nextDisc);
+                        fetchAdminData('conversations', adminToken, adminConvSearch, nextDisc);
+                      }}
                     >
                       <option value="all">All Branches</option>
                       <option value="cse">Computer Science (CSE)</option>
@@ -3460,9 +3609,9 @@ function App() {
                   <div className="transcript-drawer">
                     <div className="transcript-drawer-header">
                       <div>
-                        <h5>Conversation #{adminSelectedTranscript.id} Transcript</h5>
+                        <h5>Conversation #{adminSelectedTranscript.conversation?.id ?? adminSelectedTranscript.id} Transcript</h5>
                         <p>
-                          User: <strong>{adminSelectedTranscript.user_email}</strong> • Discipline: <strong style={{ textTransform: 'uppercase' }}>{adminSelectedTranscript.discipline}</strong> • Messages: <strong>{adminSelectedTranscript.messages?.length || 0}</strong>
+                          User: <strong>{adminSelectedTranscript.conversation?.user_email ?? adminSelectedTranscript.user_email}</strong> • Discipline: <strong style={{ textTransform: 'uppercase' }}>{adminSelectedTranscript.conversation?.discipline ?? adminSelectedTranscript.discipline}</strong> • Messages: <strong>{adminSelectedTranscript.messages?.length || 0}</strong>
                         </p>
                       </div>
                       <button
@@ -3478,17 +3627,103 @@ function App() {
                       {(adminSelectedTranscript.messages || []).map((m, idx) => (
                         <div key={idx} className={`transcript-bubble ${m.role}`}>
                           <div className="bubble-meta">
-                            <span className="bubble-role">{m.role === 'user' ? '👤 User' : '🤖 EngiBot'}</span>
+                            <span className="bubble-role">
+                              {m.role === 'user' ? '👤 User' : '🤖 EngiBot'}
+                              {m.model && <span style={{ marginLeft: '6px', opacity: 0.7, fontSize: '0.75rem' }}>({m.model})</span>}
+                              {m.feedback > 0 && <span style={{ marginLeft: '6px' }}>👍</span>}
+                              {m.feedback < 0 && <span style={{ marginLeft: '6px' }}>👎</span>}
+                            </span>
                             <span className="bubble-time">{m.timestamp ? new Date(m.timestamp).toLocaleTimeString() : ''}</span>
                           </div>
                           <div className="bubble-content">
-                            {m.content}
+                            {m.role === 'ai' ? <ChatMessageMarkdown content={m.content} /> : m.content}
                           </div>
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
+
+                {/* Escalated Faculty / Mentor Doubt Queue */}
+                <div style={{ marginTop: '2rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                    <h4 className="admin-section-heading" style={{ margin: 0 }}>
+                      Escalated Doubts Queue ({adminDoubtsData.filter(d => d.status !== 'resolved').length} pending)
+                    </h4>
+                  </div>
+                  <div className="admin-table-container">
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Ticket</th>
+                          <th>Student</th>
+                          <th>Branch</th>
+                          <th>Question Summary</th>
+                          <th>Status</th>
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {adminDoubtsData.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: 'center', padding: '1.75rem', color: 'var(--text-secondary)' }}>
+                              No escalated student doubts in the queue.
+                            </td>
+                          </tr>
+                        ) : (
+                          adminDoubtsData.map(d => (
+                            <tr key={d.id}>
+                              <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{d.ticket_id}</td>
+                              <td>
+                                <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>{d.user_name}</div>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{d.user_email}</div>
+                              </td>
+                              <td>
+                                <span className={`disc-badge disc-${d.discipline}`}>{d.discipline?.toUpperCase()}</span>
+                              </td>
+                              <td style={{ maxWidth: '320px', fontSize: '0.85rem' }}>{d.question_summary}</td>
+                              <td>
+                                <span className={`status-pill ${d.status === 'resolved' ? 'active' : 'suspended'}`}>
+                                  {d.status === 'resolved' ? '✔ Resolved' : d.status === 'in_review' ? '⏳ In Review' : '● Pending'}
+                                </span>
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                                  {d.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      className="btn-table-action"
+                                      onClick={() => handleResolveDoubt(d.id, 'in_review')}
+                                    >
+                                      Review
+                                    </button>
+                                  )}
+                                  {d.status !== 'resolved' ? (
+                                    <button
+                                      type="button"
+                                      className="btn-table-action activate"
+                                      onClick={() => handleResolveDoubt(d.id, 'resolved')}
+                                    >
+                                      Resolve
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn-table-action"
+                                      onClick={() => handleResolveDoubt(d.id, 'pending')}
+                                    >
+                                      Reopen
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -3693,7 +3928,7 @@ function App() {
                       <span>Indexed Engineering Codes</span>
                       <BookOpen size={18} className="kpi-icon blue" />
                     </div>
-                    <div className="admin-kpi-value">{adminKbData?.total_standards ?? 6} Standards</div>
+                    <div className="admin-kpi-value">{adminKbData?.total_standards ?? 0} Standards</div>
                     <div className="admin-kpi-subtext">IS, ASME, IEEE, ACM indexed</div>
                   </div>
                   <div className="admin-kpi-card">
@@ -3701,8 +3936,8 @@ function App() {
                       <span>Total Dynamic Citations</span>
                       <Award size={18} className="kpi-icon amber" />
                     </div>
-                    <div className="admin-kpi-value">{adminKbData?.total_citations ?? 482}</div>
-                    <div className="admin-kpi-subtext">Citations generated in chat answers</div>
+                    <div className="admin-kpi-value">{adminKbData?.total_citations ?? 0}</div>
+                    <div className="admin-kpi-subtext">Citations matched in real chat & calc logs</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
@@ -3710,7 +3945,7 @@ function App() {
                       <CheckCircle2 size={18} className="kpi-icon green" />
                     </div>
                     <div className="admin-kpi-value" style={{ fontSize: '1.15rem', color: '#16a34a' }}>
-                      {adminKbData?.vector_index_status ? 'Synchronized' : '100% Vector Parity'}
+                      {adminKbData?.vector_index_status || adminKbData?.rag_indexing_status || 'Synchronized'}
                     </div>
                     <div className="admin-kpi-subtext">text-embedding-3-small (1536-dim)</div>
                   </div>
@@ -3727,77 +3962,34 @@ function App() {
                 {/* Standards Grid */}
                 <h4 className="admin-section-heading" style={{ marginTop: '1.5rem' }}>Indexed Engineering Standards Corpus</h4>
                 <div className="admin-kb-grid">
-                  {(adminKbData?.standards || [
-                    {
-                      code: "IS 456:2000",
-                      title: "Plain and Reinforced Concrete - Code of Practice",
-                      discipline: "Civil Engineering",
-                      discipline_id: "civil",
-                      citations: 184,
-                      sections: ["Grade M20-M80 Mix Criteria", "Minimum Reinforcement & Cover", "Shear & Torsion Sizing", "Deflection Limits"]
-                    },
-                    {
-                      code: "IS 7098 (Part 2)",
-                      title: "Cross-linked Polyethylene Insulated Thermoplastic Sheathed Cables",
-                      discipline: "Electrical (EEE)",
-                      discipline_id: "eee",
-                      citations: 92,
-                      sections: ["Current Carrying Ratings 3.3kV-33kV", "Conductor Temperature De-rating", "Insulation Resistance Standards"]
-                    },
-                    {
-                      code: "ASME BPVC Sec VIII",
-                      title: "Rules for Construction of Pressure Vessels (Div 1)",
-                      discipline: "Mechanical (Mech)",
-                      discipline_id: "mech",
-                      citations: 114,
-                      sections: ["UG-27 Cylindrical Shell Thickness", "Nozzle Reinforcement & Joint Efficiency", "Hydrostatic Proof Testing"]
-                    },
-                    {
-                      code: "IEEE Std 100 & 802",
-                      title: "Standard Dictionary of Electrical & Electronics Terms / IEEE 802.11",
-                      discipline: "Electronics (ECE)",
-                      discipline_id: "ece",
-                      citations: 78,
-                      sections: ["Signal Propagation Protocols", "RF Impedance & Modulation Formats", "Semiconductor Thermal Margins"]
-                    },
-                    {
-                      code: "ACM / IEEE CS Curricula",
-                      title: "Computer Science Curricula - Algorithms, Complexity & OS Architecture",
-                      discipline: "Computer Science (CSE)",
-                      discipline_id: "cse",
-                      citations: 215,
-                      sections: ["Big-O Complexity Bounds", "Distributed Consensus Protocols", "Relational ACID Properties"]
-                    },
-                    {
-                      code: "IS 800:2007",
-                      title: "General Construction in Steel - Code of Practice",
-                      discipline: "Civil & Mech",
-                      discipline_id: "civil",
-                      citations: 86,
-                      sections: ["Limit State Design of Steel Members", "Welded & Bolted Connection Stresses", "Column Buckling Curves"]
-                    }
-                  ]).map((s, idx) => (
-                    <div key={idx} className="admin-kb-card">
-                      <div className="kb-card-header">
-                        <span className="kb-code-badge">{s.code}</span>
-                        <span className={`disc-badge disc-${s.discipline_id || 'general'}`}>
-                          {s.discipline}
-                        </span>
-                      </div>
-                      <h5>{s.title}</h5>
-                      <div className="kb-sections-list">
-                        {(s.sections || []).map((sec, secIdx) => (
-                          <div key={secIdx} className="kb-section-pill">
-                            <span>•</span> {sec}
-                          </div>
-                        ))}
-                      </div>
-                      <div className="kb-card-footer">
-                        <span>Dynamic Citations: <strong>{s.citations}</strong></span>
-                        <span className="status-pill active">✔ Active Vector Index</span>
-                      </div>
+                  {(adminKbData?.standards || []).length === 0 ? (
+                    <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)', gridColumn: '1 / -1' }}>
+                      Loading engineering standards index & live citation counts...
                     </div>
-                  ))}
+                  ) : (
+                    adminKbData.standards.map((s, idx) => (
+                      <div key={s.id || idx} className="admin-kb-card">
+                        <div className="kb-card-header">
+                          <span className="kb-code-badge">{s.code}</span>
+                          <span className={`disc-badge disc-${s.discipline_id || 'general'}`}>
+                            {s.discipline}
+                          </span>
+                        </div>
+                        <h5>{s.title}</h5>
+                        <div className="kb-sections-list">
+                          {(s.sections || []).map((sec, secIdx) => (
+                            <div key={secIdx} className="kb-section-pill">
+                              <span>•</span> {sec}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="kb-card-footer">
+                          <span>Dynamic Citations: <strong>{s.citations ?? s.queries_cited ?? 0}</strong></span>
+                          <span className="status-pill active">✔ {s.status || 'Active Vector Index'}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
 
                 {/* Interactive RAG Simulator */}
@@ -3827,11 +4019,16 @@ function App() {
 
                   {adminKbQueryResult && (
                     <div className="kb-sim-result-card" style={{ marginTop: '1rem', padding: '1rem', background: 'rgba(37, 99, 235, 0.05)', borderRadius: '12px', border: '1px solid rgba(37, 99, 235, 0.2)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', gap: '8px', flexWrap: 'wrap' }}>
                         <span className="kb-code-badge">{adminKbQueryResult.matchedStandard?.code || 'IS Standard'}</span>
-                        <span className="mode-badge-pct" style={{ background: '#dcfce7', color: '#16a34a' }}>
-                          Confidence: {adminKbQueryResult.confidence}
-                        </span>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                          <span className="mode-badge-pct" style={{ background: '#e0f2fe', color: '#0369a1' }}>
+                            Live DB Citations: {adminKbQueryResult.liveCitations ?? 0}
+                          </span>
+                          <span className="mode-badge-pct" style={{ background: '#dcfce7', color: '#16a34a' }}>
+                            Confidence: {adminKbQueryResult.confidence}
+                          </span>
+                        </div>
                       </div>
                       <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: '0.35rem' }}>
                         {adminKbQueryResult.clause}
@@ -3864,16 +4061,20 @@ function App() {
                       <span>PII Redaction Engine</span>
                       <Lock size={18} className="kpi-icon blue" />
                     </div>
-                    <div className="admin-kpi-value" style={{ color: '#2563eb' }}>Compliant</div>
-                    <div className="admin-kpi-subtext">ISO/IEC 27001 & GDPR Masking</div>
+                    <div className="admin-kpi-value" style={{ color: adminConfigForm.pii_masking ? '#2563eb' : '#d97706' }}>
+                      {adminConfigForm.pii_masking ? 'Enforced' : 'Disabled'}
+                    </div>
+                    <div className="admin-kpi-subtext">Emails, phones & secrets masked in logs</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
                       <span>Content Moderation</span>
                       <Shield size={18} className="kpi-icon purple" />
                     </div>
-                    <div className="admin-kpi-value" style={{ color: '#7c3aed' }}>Active</div>
-                    <div className="admin-kpi-subtext">Llama-Guard academic filter</div>
+                    <div className="admin-kpi-value" style={{ color: adminConfigForm.content_moderation ? '#7c3aed' : '#d97706' }}>
+                      {adminConfigForm.content_moderation ? 'Active' : 'Paused'}
+                    </div>
+                    <div className="admin-kpi-subtext">Anti-injection & safety guard</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
@@ -3973,9 +4174,11 @@ function App() {
                       <Zap size={18} className="kpi-icon blue" />
                     </div>
                     <div className="admin-kpi-value">
-                      {(adminBillingData?.total_tokens_used ?? 3780).toLocaleString()}
+                      {(adminBillingData?.total_tokens_used ?? adminBillingData?.token_usage?.total_tokens ?? 0).toLocaleString()}
                     </div>
-                    <div className="admin-kpi-subtext">Groq 120B & OpenRouter inference</div>
+                    <div className="admin-kpi-subtext">
+                      Prompt: {(adminBillingData?.token_usage?.prompt_tokens ?? 0).toLocaleString()} • Completion: {(adminBillingData?.token_usage?.completion_tokens ?? 0).toLocaleString()}
+                    </div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
@@ -3983,59 +4186,74 @@ function App() {
                       <CreditCard size={18} className="kpi-icon green" />
                     </div>
                     <div className="admin-kpi-value" style={{ color: '#16a34a' }}>
-                      ${adminBillingData?.total_cost_usd ?? '0.001'}
+                      ${adminBillingData?.total_cost_usd ?? (adminBillingData?.costs?.estimated_cost ?? '0.0000')}
                     </div>
-                    <div className="admin-kpi-subtext">Current billing cycle</div>
+                    <div className="admin-kpi-subtext">{adminBillingData?.billing_period || 'Current cycle'} ({adminBillingData?.tracked_requests ?? 0} tracked calls)</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
-                      <span>Cost Efficiency</span>
+                      <span>Platform Quota Usage</span>
                       <TrendingUp size={18} className="kpi-icon amber" />
                     </div>
-                    <div className="admin-kpi-value">98.4% Savings</div>
-                    <div className="admin-kpi-subtext">vs OpenAI GPT-4o standard tier</div>
+                    <div className="admin-kpi-value">{adminBillingData?.costs?.usage_percentage ?? 0}%</div>
+                    <div className="admin-kpi-subtext">of 50M monthly hybrid token allocation</div>
                   </div>
                   <div className="admin-kpi-card">
                     <div className="admin-kpi-header">
-                      <span>Compute Infrastructure</span>
+                      <span>Active AI Mode</span>
                       <Server size={18} className="kpi-icon purple" />
                     </div>
-                    <div className="admin-kpi-value" style={{ fontSize: '1.2rem' }}>Groq LPU Tier 1</div>
-                    <div className="admin-kpi-subtext">High TPS / 0s queue wait time</div>
+                    <div className="admin-kpi-value" style={{ fontSize: '1.15rem' }}>
+                      {adminConfigForm.maintenance_mode ? 'Maintenance' : (adminConfigForm.default_model || 'auto').toUpperCase()}
+                    </div>
+                    <div className="admin-kpi-subtext">Hybrid cloud + local GGUF routing</div>
                   </div>
                 </div>
 
                 {/* Model Pricing Breakdown */}
-                <h4 className="admin-section-heading" style={{ marginTop: '1.5rem' }}>Model Cost Breakdown</h4>
+                <h4 className="admin-section-heading" style={{ marginTop: '1.5rem' }}>Model Cost & Usage Breakdown</h4>
                 <div className="admin-table-container">
                   <table className="admin-table">
                     <thead>
                       <tr>
                         <th>Engine Name</th>
                         <th>Model ID</th>
-                        <th>Throughput</th>
-                        <th>Input / Output Rate</th>
-                        <th>Role</th>
-                        <th>Monthly Status</th>
+                        <th>Requests & Speed</th>
+                        <th>Tokens Served</th>
+                        <th>Est. Cost</th>
+                        <th>Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      <tr>
-                        <td><strong>Groq 120B Flagship</strong></td>
-                        <td style={{ fontFamily: 'monospace' }}>openai/gpt-oss-120b</td>
-                        <td>~145 tok/sec</td>
-                        <td>$0.40 / 1M tokens</td>
-                        <td>Primary Engine</td>
-                        <td><span className="status-pill active">🟢 Unlimited Active</span></td>
-                      </tr>
-                      <tr>
-                        <td><strong>OpenRouter Cloud</strong></td>
-                        <td style={{ fontFamily: 'monospace' }}>nvidia/nemotron-3.5</td>
-                        <td>~52 tok/sec</td>
-                        <td>$0.50 / 1M tokens</td>
-                        <td>Failover Backup</td>
-                        <td><span className="status-pill active">🟢 Standby Ready</span></td>
-                      </tr>
+                      {(adminPerformanceData?.models || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={6} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-secondary)' }}>
+                            Loading live model telemetry...
+                          </td>
+                        </tr>
+                      ) : (
+                        adminPerformanceData.models.map((m) => {
+                          const costVal = m.id === 'groq'
+                            ? (adminBillingData?.costs?.groq_120b_cost ?? 0)
+                            : m.id === 'openrouter'
+                            ? (adminBillingData?.costs?.openrouter_cost ?? 0)
+                            : 0;
+                          return (
+                            <tr key={m.id}>
+                              <td><strong>{m.name}</strong></td>
+                              <td style={{ fontFamily: 'monospace' }}>{m.model_identifier}</td>
+                              <td>{m.requests} reqs ({m.avg_latency_ms}ms avg • {m.tps})</td>
+                              <td>{(m.tokens_served ?? 0).toLocaleString()}</td>
+                              <td>${Number(costVal).toFixed(4)}</td>
+                              <td>
+                                <span className={`status-pill ${m.status?.includes('Active') ? 'active' : 'suspended'}`}>
+                                  {m.status}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -4048,16 +4266,16 @@ function App() {
                     <strong className="sys-value">{adminPerformanceData?.server_uptime_formatted || 'Online'}</strong>
                   </div>
                   <div className="admin-sys-item">
-                    <span className="sys-label">SQLite Pool Status</span>
-                    <strong className="sys-value">Healthy (WAL Pool)</strong>
+                    <span className="sys-label">Database Engine</span>
+                    <strong className="sys-value">{adminPerformanceData?.database_engine || 'PostgreSQL'}</strong>
                   </div>
                   <div className="admin-sys-item">
-                    <span className="sys-label">Memory Footprint</span>
-                    <strong className="sys-value">{adminPerformanceData?.system?.memory_rss_formatted || '68 MB'}</strong>
+                    <span className="sys-label">Tracked AI Requests</span>
+                    <strong className="sys-value">{(adminPerformanceData?.metrics?.tracked_requests ?? 0).toLocaleString()}</strong>
                   </div>
                   <div className="admin-sys-item">
-                    <span className="sys-label">CPU Core Utilization</span>
-                    <strong className="sys-value">&lt; 5% Overhead</strong>
+                    <span className="sys-label">Inference Error Rate</span>
+                    <strong className="sys-value">{adminPerformanceData?.metrics?.error_rate_pct ?? 0}%</strong>
                   </div>
                 </div>
               </div>
@@ -4959,6 +5177,8 @@ function App() {
                   setAdminMfaInput('');
                   setAdminMfaToken('');
                   setAdminAuthAlert(null);
+                } else {
+                  fetchAdminData(adminTab, adminToken);
                 }
                 setShowAdminModal(true);
               }
@@ -5058,16 +5278,18 @@ function App() {
               <span>Calculators</span>
             </button>
 
-            {/* Exam Prep Mode */}
-            <button 
-              type="button" 
-              className="header-tool-btn" 
-              onClick={() => setShowExamModal(true)}
-              title="Exam Mode: University PYQs, Quizzes & Formula Flashcards"
-            >
-              <GraduationCap size={14} />
-              <span>Exam Prep</span>
-            </button>
+            {/* Exam Prep Mode (Student / Learn Mode only) */}
+            {!isWorkMode && (
+              <button 
+                type="button" 
+                className="header-tool-btn" 
+                onClick={() => setShowExamModal(true)}
+                title="Exam Mode: University PYQs, Quizzes & Formula Flashcards"
+              >
+                <GraduationCap size={14} />
+                <span>Exam Prep</span>
+              </button>
+            )}
 
             {/* Audit Logs */}
             <button 
@@ -5175,6 +5397,14 @@ function App() {
         </header>
 
         <div className="messages-container">
+          {platformConfig?.maintenance_mode && (
+            <div className="maintenance-banner" role="alert">
+              <AlertTriangle size={16} />
+              <span>
+                <strong>Maintenance Mode Active:</strong> Chat responses are currently restricted to administrators while updates are underway.
+              </span>
+            </div>
+          )}
           {messages.length === 0 ? (
             <div className="empty-state">
               <div className="empty-state-icon">
@@ -5184,7 +5414,11 @@ function App() {
                 })()}
               </div>
               <h3>How can I help you today, {user.name?.split(' ')[0] || user.username}?</h3>
-              <p>I'm your {activeDiscipline.name} assistant. Ask me to solve problems, explain concepts, analyze diagrams, or inspect documents.</p>
+              <p>
+                {platformConfig?.custom_greeting?.trim()
+                  ? platformConfig.custom_greeting
+                  : `I'm your ${activeDiscipline.name} assistant. Ask me to solve problems, explain concepts, analyze diagrams, or inspect documents.`}
+              </p>
             </div>
           ) : (
             messages.map((msg, index) => (
@@ -5256,12 +5490,11 @@ function App() {
                   {/* Message text */}
                   {msg.content && (
                     <div className="message-text">
-                      {cleanDisplayMessage(msg.content).split('\n').map((line, i) => (
-                        <span key={i}>
-                          {line}
-                          <br />
-                        </span>
-                      ))}
+                      {msg.role === 'ai' ? (
+                        <ChatMessageMarkdown content={msg.content} />
+                      ) : (
+                        <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
+                      )}
                     </div>
                   )}
 
@@ -5277,6 +5510,27 @@ function App() {
                         {speakingIndex === index ? <VolumeX size={13} /> : <Volume2 size={13} />}
                         <span>{speakingIndex === index ? 'Stop' : 'Listen'}</span>
                       </button>
+
+                      {msg.id && (
+                        <>
+                          <button
+                            type="button"
+                            className={`speak-action-btn feedback-btn ${msg.feedback === 1 ? 'active-positive' : ''}`}
+                            onClick={() => handleMessageFeedback(msg.id, index, 1)}
+                            title="Helpful answer (records positive CSAT)"
+                          >
+                            <ThumbsUp size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`speak-action-btn feedback-btn ${msg.feedback === -1 ? 'active-negative' : ''}`}
+                            onClick={() => handleMessageFeedback(msg.id, index, -1)}
+                            title="Needs improvement (records negative CSAT)"
+                          >
+                            <ThumbsDown size={13} />
+                          </button>
+                        </>
+                      )}
 
                       <button
                         type="button"
@@ -5815,8 +6069,8 @@ function App() {
         </div>
       )}
 
-      {/* 3. Exam Prep Modal */}
-      {showExamModal && (
+      {/* 3. Exam Prep Modal (Student / Learn Mode only) */}
+      {showExamModal && !isWorkMode && (
         <div className="modal-overlay">
           <div className="modal-content wide-dialog">
             <button className="modal-close" onClick={() => setShowExamModal(false)}>
@@ -5873,8 +6127,8 @@ function App() {
                     Copy to Chat
                   </button>
                 </div>
-                <div style={{ whiteSpace: 'pre-wrap' }}>
-                  {examResult}
+                <div className="exam-markdown-content">
+                  <ChatMessageMarkdown content={examResult} />
                 </div>
               </div>
             )}

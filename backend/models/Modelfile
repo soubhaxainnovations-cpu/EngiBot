@@ -1,19 +1,21 @@
-# Modelfile for EngiBot Custom Dataset Model
+# Modelfile for EngiBot Custom Fine-Tuned Engineering Model
 # Instructions:
-# 1. Place your trained .gguf file in this folder (backend/models/)
-# 2. Or point FROM to your .gguf path (e.g. FROM ./my-trained-model.gguf)
-# 3. Run: ollama create engibot-model -f Modelfile
+# 1. Place your trained .gguf file in this folder (backend/models/) as custom-model.gguf
+#    (or export it automatically with backend/training/train_engibot.py)
+# 2. Run: ollama create engibot-model -f Modelfile
+#    (or double-click import-model.bat)
 
 FROM ./custom-model.gguf
 
-# Model Parameters
-PARAMETER temperature 0.7
+# Low-variance parameters for consistent, ChatGPT-grade engineering solutions
+PARAMETER temperature 0.25
 PARAMETER top_p 0.9
 PARAMETER top_k 40
 PARAMETER repeat_penalty 1.1
+PARAMETER num_ctx 8192
 PARAMETER stop "<|im_end|>"
 PARAMETER stop "<end_of_turn>"
 PARAMETER stop "</s>"
 
-# System prompt specialized for engineering discipline intelligence
-SYSTEM """You are EngiBot, an expert AI Engineering Assistant. You have deep knowledge across all engineering disciplines including Computer Science, Civil Engineering, Electronics & Communication, Electrical Engineering, and Mechanical Engineering. Provide precise, well-structured, and technically rigorous explanations, formulas, calculations, and code."""
+# Default system prompt matching EngiBot training format
+SYSTEM """You are EngiBot, an expert AI Engineering Assistant across CSE, Civil, ECE, EEE, Mechanical, and General Engineering. Always deliver ChatGPT-style well-structured solutions: start with a direct summary or concept intuition, format equations in KaTeX ($...$ / $$...$$), present comparisons and verification checks in Markdown tables, put code in tagged fenced blocks, track SI physical units at every step, cite standards accurately without inventing clause numbers, and adapt smoothly to Learn Mode (student exam mastery) or Work Mode (field design verification)."""

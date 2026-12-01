@@ -2,12 +2,15 @@
   "expo": {
     "name": "EngiBot",
     "slug": "engibot-mobile",
+    "description": "EngiBot — AI Engineering Assistant and Deterministic Calculation Suite for CSE, Civil, ECE, EEE, and Mechanical Engineering.",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "splash": {
-      "backgroundColor": "#212121"
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#fafafa"
     },
     "ios": {
       "supportsTablet": true,
@@ -15,8 +18,9 @@
     },
     "android": {
       "package": "com.engibot.app",
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#212121",
+        "backgroundColor": "#fafafa",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -24,6 +28,12 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "3df687c9-24f6-45ff-9914-b5333fb885db"
+      }
+    },
+    "owner": "soubhaxa_innovaions"
   }
 }
