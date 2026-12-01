@@ -228,7 +228,6 @@ function App() {
   const [editingTitle, setEditingTitle] = useState('')
   const pendingConvSelectRef = useRef(null)
   const lastSyncVersionRef = useRef('')
-  const [cloudSyncStatus, setCloudSyncStatus] = useState('synced') // 'synced' | 'syncing'
 
   // Web <-> Mobile Interlinking & Cross-Device QR Handoff State
   const [showMobileModal, setShowMobileModal] = useState(false)
@@ -1372,13 +1371,11 @@ function App() {
 
         if (!lastSyncVersionRef.current) {
           lastSyncVersionRef.current = state.sync_version;
-          setCloudSyncStatus('synced');
           return;
         }
 
         if (state.sync_version !== lastSyncVersionRef.current) {
           lastSyncVersionRef.current = state.sync_version;
-          setCloudSyncStatus('syncing');
           await fetchConversations(false);
           if (currentConversationId) {
             if (state.active_conv_exists === false) {
@@ -1392,7 +1389,6 @@ function App() {
             setSelectedModel(prev => (prev === state.preferred_model ? prev : state.preferred_model));
             try { localStorage.setItem('engibot_selected_model', state.preferred_model); } catch {}
           }
-          if (!cancelled) setCloudSyncStatus('synced');
         }
       } catch {
         // Silent retry on next interval
@@ -5726,20 +5722,9 @@ function App() {
         </button>
 
         {/* Conversation History Header */}
-        <div className="history-header-row" style={{ justifyContent: 'space-between' }}>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-            <MessageSquare size={13} />
-            <span>Recent Chats ({conversations.length})</span>
-          </div>
-          <button
-            type="button"
-            className="cloud-sync-pill"
-            onClick={openMobileHandoffModal}
-            title="Live cloud sync connected with Mobile App"
-          >
-            <span className={`sync-dot ${cloudSyncStatus === 'syncing' ? 'pulse' : ''}`} />
-            <span>{cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Synced'}</span>
-          </button>
+        <div className="history-header-row">
+          <MessageSquare size={13} />
+          <span>Recent Chats ({conversations.length})</span>
         </div>
 
         {/* Tab Content: History List (Always Active) */}

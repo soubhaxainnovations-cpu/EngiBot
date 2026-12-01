@@ -30,7 +30,6 @@ export default function DrawerModal({
   onSelectConversation,
   onRenameConversation,
   onDeleteConversation,
-  syncStatus = 'synced',
   onToggleTheme,
   onLogout,
   onOpenWebApp,
@@ -141,17 +140,9 @@ export default function DrawerModal({
             </View>
           </View>
 
-          <View style={styles.sectionHeaderRow}>
-            <Text style={[styles.sectionLabel, { color: palette.textMuted }]}>
-              RECENT SESSIONS ({filteredConversations.length})
-            </Text>
-            <View style={[styles.syncBadge, { backgroundColor: palette.successSoft }]}>
-              <View style={[styles.syncDot, { backgroundColor: palette.success }]} />
-              <Text style={[styles.syncBadgeText, { color: palette.success }]}>
-                {syncStatus === 'syncing' ? 'Syncing' : 'Web Synced'}
-              </Text>
-            </View>
-          </View>
+          <Text style={[styles.sectionLabel, { color: palette.textMuted }]}>
+            RECENT SESSIONS ({filteredConversations.length})
+          </Text>
 
           <ScrollView
             style={{ flex: 1 }}
@@ -301,11 +292,7 @@ const styles = StyleSheet.create({
   quickText: { flex: 1, fontSize: 13, fontWeight: '600' },
   searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 38, borderRadius: 10, borderWidth: 1, paddingHorizontal: 10 },
   searchInput: { flex: 1, fontSize: 13, height: '100%' },
-  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginVertical: 6 },
-  sectionLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
-  syncBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
-  syncDot: { width: 6, height: 6, borderRadius: 3 },
-  syncBadgeText: { fontSize: 10.5, fontWeight: '700' },
+  sectionLabel: { fontSize: 11, fontWeight: '700', paddingHorizontal: 16, marginVertical: 6, letterSpacing: 0.5 },
   chatItemRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 10, marginVertical: 2, borderRadius: 10, paddingRight: 8 },
   chatItemMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, paddingHorizontal: 10 },
   editRow: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 8, gap: 4 },

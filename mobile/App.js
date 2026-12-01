@@ -66,7 +66,6 @@ export default function App() {
     mobile_download_url: '',
   });
   const [isServerOffline, setIsServerOffline] = useState(false);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState('synced');
   const handledHandoffRef = useRef(new Set());
   const pendingConvRef = useRef(null);
   const lastSyncVersionRef = useRef('');
@@ -262,13 +261,11 @@ export default function App() {
 
         if (!lastSyncVersionRef.current) {
           lastSyncVersionRef.current = state.sync_version;
-          setCloudSyncStatus('synced');
           return;
         }
 
         if (state.sync_version !== lastSyncVersionRef.current) {
           lastSyncVersionRef.current = state.sync_version;
-          setCloudSyncStatus('syncing');
           await fetchConversationsList();
           if (currentConversationId) {
             if (state.active_conv_exists === false) {
@@ -286,7 +283,6 @@ export default function App() {
             setTheme((prev) => (prev === state.preferred_theme ? prev : state.preferred_theme));
             await AsyncStorage.setItem('engibot_theme', state.preferred_theme);
           }
-          if (!cancelled) setCloudSyncStatus('synced');
         }
       } catch {
         // Silent background retry
@@ -1536,7 +1532,6 @@ export default function App() {
         onSelectConversation={handleSelectConversation}
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={handleDeleteConversation}
-        syncStatus={cloudSyncStatus}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
         onOpenWebApp={handleOpenWebVersion}
