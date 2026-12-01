@@ -317,10 +317,18 @@ class TestEngiBotSecurity(unittest.TestCase):
                 role="student",
                 preferred_mode="learn",
                 preferred_language="en",
+                preferred_model="groq",
+                preferred_theme="light",
             )
         )
         self.assertEqual(payload["id"], 12)
+        self.assertEqual(payload["preferred_model"], "groq")
+        self.assertEqual(payload["preferred_theme"], "light")
         self.assertEqual(engibot_main.verify_session_token(payload["token"]), 12)
+
+        v1 = engibot_main._compute_sync_version(3, 10, "2026-12-01T10:00:00", 12, 44, True, 4, 44, "groq", "light")
+        v2 = engibot_main._compute_sync_version(3, 10, "2026-12-01T10:00:05", 14, 46, True, 6, 46, "groq", "light")
+        self.assertNotEqual(v1, v2)
 
 if __name__ == "__main__":
     unittest.main()

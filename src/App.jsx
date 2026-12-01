@@ -200,6 +200,13 @@ function App() {
       localStorage.setItem('engibot_selected_model', modelId)
     } catch {}
     setIsModelDropdownOpen(false)
+    if (user?.id && user?.token) {
+      fetch(`${API_BASE}/api/user/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ user_id: user.id, preferred_model: modelId }),
+      }).catch(() => {})
+    }
   }
 
   const currentModelConfig = MODEL_OPTIONS.find(m => m.id === selectedModel) || MODEL_OPTIONS[0]
@@ -211,6 +218,8 @@ function App() {
   const [editingConvId, setEditingConvId] = useState(null)
   const [editingTitle, setEditingTitle] = useState('')
   const pendingConvSelectRef = useRef(null)
+  const lastSyncVersionRef = useRef('')
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('synced') // 'synced' | 'syncing'
 
   // Web <-> Mobile Interlinking & Cross-Device QR Handoff State
   const [showMobileModal, setShowMobileModal] = useState(false)
@@ -1262,9 +1271,42 @@ function App() {
           const matchedBranch = DISCIPLINES.find(d => d.id === data.discipline);
           if (matchedBranch) setActiveDiscipline(matchedBranch);
         }
+        if (data.preferred_model && MODEL_OPTIONS.some(m => m.id === data.preferred_model)) {
+          setSelectedModel(data.preferred_model);
+          try { localStorage.setItem('engibot_selected_model', data.preferred_model); } catch {}
+        }
       }
     } catch (e) {
       console.error("Failed to load user profile:", e);
+    }
+  };
+
+  // Silently refresh active chat messages without interrupting typing/scroll when synced from Mobile
+  const refreshActiveMessagesSilently = async (convId) => {
+    if (!convId || isLoading) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/conversations/${convId}/messages`, {
+        headers: { ...getAuthHeaders() }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const remoteMsgs = data.messages || [];
+        setMessages(prev => {
+          if (prev.some(m => m.isStreaming)) return prev;
+          const prevLast = prev[prev.length - 1];
+          const nextLast = remoteMsgs[remoteMsgs.length - 1];
+          if (
+            prev.length === remoteMsgs.length &&
+            prevLast?.id === nextLast?.id &&
+            prevLast?.content === nextLast?.content
+          ) {
+            return prev;
+          }
+          return remoteMsgs;
+        });
+      }
+    } catch {
+      // Ignore background poll error cleanly
     }
   };
 
@@ -1297,27 +1339,73 @@ function App() {
 
   useEffect(() => {
     if (user) {
+      lastSyncVersionRef.current = '';
       fetchConversations(true);
       fetchUserProfile(user.id);
     }
   }, [user]);
 
-  // Live cross-device sync: refresh conversation history when switching back from Mobile
+  // Live cross-device sync (ChatGPT / Gemini parity): mirror chats & model changes from Mobile in real time
   useEffect(() => {
-    if (!user) return undefined;
+    if (!user?.id) return undefined;
+    let cancelled = false;
+
+    const checkCrossDeviceSync = async () => {
+      if (cancelled || isLoading || document.visibilityState !== 'visible') return;
+      try {
+        const qs = currentConversationId ? `?conversation_id=${encodeURIComponent(currentConversationId)}` : '';
+        const res = await fetch(`${API_BASE}/api/sync/state/${user.id}${qs}`, {
+          headers: { ...getAuthHeaders() }
+        });
+        if (!res.ok || cancelled) return;
+        const state = await res.json();
+        if (!state?.sync_version) return;
+
+        if (!lastSyncVersionRef.current) {
+          lastSyncVersionRef.current = state.sync_version;
+          setCloudSyncStatus('synced');
+          return;
+        }
+
+        if (state.sync_version !== lastSyncVersionRef.current) {
+          lastSyncVersionRef.current = state.sync_version;
+          setCloudSyncStatus('syncing');
+          await fetchConversations(false);
+          if (currentConversationId) {
+            if (state.active_conv_exists === false) {
+              setCurrentConversationId(null);
+              setMessages([]);
+            } else {
+              await refreshActiveMessagesSilently(currentConversationId);
+            }
+          }
+          if (state.preferred_model && MODEL_OPTIONS.some(m => m.id === state.preferred_model)) {
+            setSelectedModel(prev => (prev === state.preferred_model ? prev : state.preferred_model));
+            try { localStorage.setItem('engibot_selected_model', state.preferred_model); } catch {}
+          }
+          if (!cancelled) setCloudSyncStatus('synced');
+        }
+      } catch {
+        // Silent retry on next interval
+      }
+    };
+
+    const timer = setInterval(checkCrossDeviceSync, 4000);
     const handleTabReturn = () => {
-      if (document.visibilityState === 'visible' && !isLoading) {
-        fetchConversations(false);
+      if (document.visibilityState === 'visible') {
+        checkCrossDeviceSync();
       }
     };
     window.addEventListener('focus', handleTabReturn);
     document.addEventListener('visibilitychange', handleTabReturn);
     return () => {
+      cancelled = true;
+      clearInterval(timer);
       window.removeEventListener('focus', handleTabReturn);
       document.removeEventListener('visibilitychange', handleTabReturn);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, isLoading]);
+  }, [user?.id, currentConversationId, isLoading]);
 
   const handleRunCalculator = async (type = calcTab) => {
     setCalcLoading(true);
@@ -5622,9 +5710,20 @@ function App() {
         </button>
 
         {/* Conversation History Header */}
-        <div className="history-header-row">
-          <MessageSquare size={13} />
-          <span>Recent Chats ({conversations.length})</span>
+        <div className="history-header-row" style={{ justifyContent: 'space-between' }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <MessageSquare size={13} />
+            <span>Recent Chats ({conversations.length})</span>
+          </div>
+          <button
+            type="button"
+            className="cloud-sync-pill"
+            onClick={openMobileHandoffModal}
+            title="Live cloud sync connected with Mobile App"
+          >
+            <span className={`sync-dot ${cloudSyncStatus === 'syncing' ? 'pulse' : ''}`} />
+            <span>{cloudSyncStatus === 'syncing' ? 'Syncing...' : 'Synced'}</span>
+          </button>
         </div>
 
         {/* Tab Content: History List (Always Active) */}

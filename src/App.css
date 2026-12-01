@@ -5371,3 +5371,28 @@
   font-weight: 600;
   text-decoration: none;
 }
+
+.cloud-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.1);
+  color: #059669;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cloud-sync-pill .sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #10b981;
+}
+
+.cloud-sync-pill .sync-dot.pulse {
+  animation: cursor-blink 0.8s ease-in-out infinite;
+}

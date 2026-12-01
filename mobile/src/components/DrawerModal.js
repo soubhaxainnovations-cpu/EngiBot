@@ -28,7 +28,9 @@ export default function DrawerModal({
   onRefresh,
   onNewChat,
   onSelectConversation,
+  onRenameConversation,
   onDeleteConversation,
+  syncStatus = 'synced',
   onToggleTheme,
   onLogout,
   onOpenWebApp,
@@ -36,6 +38,8 @@ export default function DrawerModal({
   const { width: screenWidth } = useWindowDimensions();
   const palette = getPalette(isDark);
   const [searchQuery, setSearchQuery] = useState('');
+  const [editingId, setEditingId] = useState(null);
+  const [editingTitle, setEditingTitle] = useState('');
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -137,9 +141,17 @@ export default function DrawerModal({
             </View>
           </View>
 
-          <Text style={[styles.sectionLabel, { color: palette.textMuted }]}>
-            RECENT SESSIONS ({filteredConversations.length})
-          </Text>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.sectionLabel, { color: palette.textMuted }]}>
+              RECENT SESSIONS ({filteredConversations.length})
+            </Text>
+            <View style={[styles.syncBadge, { backgroundColor: palette.successSoft }]}>
+              <View style={[styles.syncDot, { backgroundColor: palette.success }]} />
+              <Text style={[styles.syncBadgeText, { color: palette.success }]}>
+                {syncStatus === 'syncing' ? 'Syncing' : 'Web Synced'}
+              </Text>
+            </View>
+          </View>
 
           <ScrollView
             style={{ flex: 1 }}
@@ -148,6 +160,7 @@ export default function DrawerModal({
             {filteredConversations.length > 0 ? (
               filteredConversations.map((c) => {
                 const isActive = currentConversationId === c.id;
+                const isEditing = editingId === c.id;
                 return (
                   <View
                     key={c.id}
@@ -156,38 +169,85 @@ export default function DrawerModal({
                       { backgroundColor: isActive ? palette.accentSoft : 'transparent' },
                     ]}
                   >
-                    <TouchableOpacity
-                      style={styles.chatItemMain}
-                      onPress={() => onSelectConversation(c)}
-                    >
-                      <Ionicons
-                        name="chatbubble-ellipses-outline"
-                        size={15}
-                        color={isActive ? palette.accent : palette.textSecondary}
-                      />
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.chatTitle,
-                            { color: isActive ? palette.text : palette.textSecondary, fontWeight: isActive ? '700' : '500' },
-                          ]}
-                          numberOfLines={1}
+                    {isEditing ? (
+                      <View style={styles.editRow}>
+                        <TextInput
+                          style={[styles.editInput, { color: palette.text, borderColor: palette.accent, backgroundColor: palette.surfaceAlt }]}
+                          value={editingTitle}
+                          onChangeText={setEditingTitle}
+                          autoFocus
+                          onSubmitEditing={async () => {
+                            const nextVal = editingTitle.trim();
+                            setEditingId(null);
+                            if (nextVal && onRenameConversation) {
+                              await onRenameConversation(c.id, nextVal);
+                            }
+                          }}
+                        />
+                        <TouchableOpacity
+                          style={styles.deleteBtn}
+                          onPress={async () => {
+                            const nextVal = editingTitle.trim();
+                            setEditingId(null);
+                            if (nextVal && onRenameConversation) {
+                              await onRenameConversation(c.id, nextVal);
+                            }
+                          }}
                         >
-                          {c.title || 'Engineering Session'}
-                        </Text>
-                        <Text style={[styles.chatMeta, { color: palette.textMuted }]} numberOfLines={1}>
-                          {(c.discipline || 'general').toUpperCase()}
-                          {c.last_message ? ` • ${c.last_message}` : ''}
-                        </Text>
+                          <Ionicons name="checkmark" size={16} color={palette.success} />
+                        </TouchableOpacity>
+                        <TouchableOpacity style={styles.deleteBtn} onPress={() => setEditingId(null)}>
+                          <Ionicons name="close" size={16} color={palette.danger} />
+                        </TouchableOpacity>
                       </View>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.deleteBtn}
-                      onPress={() => onDeleteConversation(c)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <Ionicons name="trash-outline" size={15} color={palette.textMuted} />
-                    </TouchableOpacity>
+                    ) : (
+                      <>
+                        <TouchableOpacity
+                          style={styles.chatItemMain}
+                          onPress={() => onSelectConversation(c)}
+                        >
+                          <Ionicons
+                            name="chatbubble-ellipses-outline"
+                            size={15}
+                            color={isActive ? palette.accent : palette.textSecondary}
+                          />
+                          <View style={{ flex: 1 }}>
+                            <Text
+                              style={[
+                                styles.chatTitle,
+                                { color: isActive ? palette.text : palette.textSecondary, fontWeight: isActive ? '700' : '500' },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {c.title || 'Engineering Session'}
+                            </Text>
+                            <Text style={[styles.chatMeta, { color: palette.textMuted }]} numberOfLines={1}>
+                              {(c.discipline || 'general').toUpperCase()}
+                              {c.last_message ? ` • ${c.last_message}` : ''}
+                            </Text>
+                          </View>
+                        </TouchableOpacity>
+                        {onRenameConversation && (
+                          <TouchableOpacity
+                            style={styles.deleteBtn}
+                            onPress={() => {
+                              setEditingId(c.id);
+                              setEditingTitle(c.title || '');
+                            }}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          >
+                            <Ionicons name="pencil-outline" size={14} color={palette.textMuted} />
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={styles.deleteBtn}
+                          onPress={() => onDeleteConversation(c)}
+                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
+                        >
+                          <Ionicons name="trash-outline" size={15} color={palette.textMuted} />
+                        </TouchableOpacity>
+                      </>
+                    )}
                   </View>
                 );
               })
@@ -241,9 +301,15 @@ const styles = StyleSheet.create({
   quickText: { flex: 1, fontSize: 13, fontWeight: '600' },
   searchBox: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 38, borderRadius: 10, borderWidth: 1, paddingHorizontal: 10 },
   searchInput: { flex: 1, fontSize: 13, height: '100%' },
-  sectionLabel: { fontSize: 11, fontWeight: '700', paddingHorizontal: 16, marginVertical: 6, letterSpacing: 0.5 },
+  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, marginVertical: 6 },
+  sectionLabel: { fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
+  syncBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10 },
+  syncDot: { width: 6, height: 6, borderRadius: 3 },
+  syncBadgeText: { fontSize: 10.5, fontWeight: '700' },
   chatItemRow: { flexDirection: 'row', alignItems: 'center', marginHorizontal: 10, marginVertical: 2, borderRadius: 10, paddingRight: 8 },
   chatItemMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9, paddingHorizontal: 10 },
+  editRow: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 8, gap: 4 },
+  editInput: { flex: 1, fontSize: 13, borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
   chatTitle: { fontSize: 13 },
   chatMeta: { fontSize: 11, marginTop: 1 },
   deleteBtn: { padding: 6 },

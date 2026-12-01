@@ -198,6 +198,8 @@ class User(Base):
     experience_years = Column(Integer, default=0)
     preferred_mode = Column(String, default="learn") # 'learn', 'work'
     preferred_language = Column(String, default="en") # 'en', 'hi', 'od', 'te'
+    preferred_model = Column(String(60), default="auto")
+    preferred_theme = Column(String(20), default="light")
     is_active = Column(Integer, default=1)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -377,6 +379,8 @@ def init_db():
                 ("experience_years", "INTEGER DEFAULT 0"),
                 ("preferred_mode", "VARCHAR(20) DEFAULT 'learn'"),
                 ("preferred_language", "VARCHAR(10) DEFAULT 'en'"),
+                ("preferred_model", "VARCHAR(60) DEFAULT 'auto'"),
+                ("preferred_theme", "VARCHAR(20) DEFAULT 'light'"),
                 ("is_active", "INTEGER DEFAULT 1"),
                 ("created_at", "TIMESTAMP")
             ]
@@ -572,6 +576,8 @@ def _build_auth_session_payload(user: User, token: Optional[str] = None) -> Dict
         "role": getattr(user, "role", "student") or "student",
         "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn",
         "preferred_language": getattr(user, "preferred_language", "en") or "en",
+        "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
+        "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
     }
 
 # ==========================================
@@ -835,6 +841,8 @@ class ProfileUpdate(BaseModel):
     experience_years: Optional[int] = 0
     preferred_mode: Optional[str] = "learn"
     preferred_language: Optional[str] = "en"
+    preferred_model: Optional[str] = None
+    preferred_theme: Optional[str] = None
 
 class BeamBendingRequest(BaseModel):
     user_id: Optional[int] = None
@@ -2924,6 +2932,116 @@ def privacy_policy():
 </html>"""
     )
 
+def _compute_sync_version(
+    conv_count: int,
+    latest_conv_id: Optional[int],
+    max_updated_at: Any,
+    msg_count: int,
+    latest_msg_id: Optional[int],
+    active_conv_exists: bool,
+    active_msg_count: int,
+    active_latest_msg_id: Optional[int],
+    preferred_model: str,
+    preferred_theme: str,
+) -> str:
+    """Build deterministic cross-device sync fingerprint for Web and Mobile clients."""
+    ts = max_updated_at.isoformat() if hasattr(max_updated_at, "isoformat") else str(max_updated_at or "")
+    return "|".join([
+        str(conv_count or 0),
+        str(latest_conv_id or 0),
+        ts,
+        str(msg_count or 0),
+        str(latest_msg_id or 0),
+        "1" if active_conv_exists else "0",
+        str(active_msg_count or 0),
+        str(active_latest_msg_id or 0),
+        str(preferred_model or "auto"),
+        str(preferred_theme or "light"),
+    ])
+
+
+@app.get("/api/sync/state/{user_id}")
+def get_cross_device_sync_state(
+    user_id: int,
+    conversation_id: Optional[int] = None,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Lightweight cloud sync probe mirroring Web & Mobile chat history and preferences in real time."""
+    verify_ownership(user_id, authorization)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    conv_count, latest_conv_id, max_updated_at = (
+        db.query(
+            func.count(Conversation.id),
+            func.max(Conversation.id),
+            func.max(Conversation.updated_at),
+        )
+        .filter(Conversation.user_id == user_id)
+        .one()
+    )
+    msg_count, latest_msg_id = (
+        db.query(
+            func.count(ChatMessage.id),
+            func.max(ChatMessage.id),
+        )
+        .filter(ChatMessage.user_id == user_id)
+        .one()
+    )
+
+    active_conv_exists = False
+    active_msg_count = 0
+    active_latest_msg_id = None
+    if conversation_id is not None:
+        active_conv = (
+            db.query(Conversation.id)
+            .filter(Conversation.id == conversation_id, Conversation.user_id == user_id)
+            .first()
+        )
+        active_conv_exists = bool(active_conv)
+        if active_conv_exists:
+            active_msg_count, active_latest_msg_id = (
+                db.query(
+                    func.count(ChatMessage.id),
+                    func.max(ChatMessage.id),
+                )
+                .filter(ChatMessage.conversation_id == conversation_id)
+                .one()
+            )
+
+    pref_model = getattr(user, "preferred_model", "auto") or "auto"
+    pref_theme = getattr(user, "preferred_theme", "light") or "light"
+    sync_version = _compute_sync_version(
+        conv_count=int(conv_count or 0),
+        latest_conv_id=latest_conv_id,
+        max_updated_at=max_updated_at,
+        msg_count=int(msg_count or 0),
+        latest_msg_id=latest_msg_id,
+        active_conv_exists=active_conv_exists,
+        active_msg_count=int(active_msg_count or 0),
+        active_latest_msg_id=active_latest_msg_id,
+        preferred_model=pref_model,
+        preferred_theme=pref_theme,
+    )
+
+    return {
+        "sync_version": sync_version,
+        "conversation_count": int(conv_count or 0),
+        "latest_conversation_id": latest_conv_id,
+        "latest_message_id": latest_msg_id,
+        "active_conversation_id": conversation_id,
+        "active_conv_exists": active_conv_exists,
+        "active_message_count": int(active_msg_count or 0),
+        "active_latest_message_id": active_latest_msg_id,
+        "preferred_model": pref_model,
+        "preferred_theme": pref_theme,
+        "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn",
+        "discipline": getattr(user, "discipline", "general") or "general",
+    }
+
+
 @app.get("/api/conversations/{user_id}")
 def get_conversations(user_id: int, discipline: Optional[str] = None, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
     verify_ownership(user_id, authorization)
@@ -3009,8 +3127,9 @@ def update_conversation(conversation_id: int, data: ConversationUpdate, authoriz
     if not new_title:
         raise HTTPException(status_code=400, detail="Title cannot be empty")
     conv.title = new_title[:100]
+    conv.updated_at = datetime.utcnow()
     db.commit()
-    return {"status": "success", "id": conv.id, "title": conv.title}
+    return {"status": "success", "id": conv.id, "title": conv.title, "updated_at": conv.updated_at}
 
 @app.delete("/api/conversations/{conversation_id}")
 def delete_conversation(conversation_id: int, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
@@ -3133,7 +3252,9 @@ def get_user_profile(user_id: int, authorization: Optional[str] = Header(None), 
         "discipline": getattr(user, "discipline", "general") or "general",
         "experience_years": getattr(user, "experience_years", 0) or 0,
         "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn",
-        "preferred_language": getattr(user, "preferred_language", "en") or "en"
+        "preferred_language": getattr(user, "preferred_language", "en") or "en",
+        "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
+        "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
     }
 
 @app.post("/api/user/profile")
@@ -3159,6 +3280,10 @@ def update_user_profile(profile: ProfileUpdate, authorization: Optional[str] = H
         user.preferred_mode = profile.preferred_mode
     if profile.preferred_language:
         user.preferred_language = "en"
+    if profile.preferred_model and str(profile.preferred_model).strip():
+        user.preferred_model = str(profile.preferred_model).strip()[:60]
+    if profile.preferred_theme and str(profile.preferred_theme).strip().lower() in ("light", "dark"):
+        user.preferred_theme = str(profile.preferred_theme).strip().lower()
     db.commit()
     db.refresh(user)
     return {
@@ -3172,7 +3297,9 @@ def update_user_profile(profile: ProfileUpdate, authorization: Optional[str] = H
             "semester": user.semester,
             "discipline": user.discipline,
             "preferred_mode": user.preferred_mode,
-            "preferred_language": user.preferred_language
+            "preferred_language": user.preferred_language,
+            "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
+            "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
         }
     }
 

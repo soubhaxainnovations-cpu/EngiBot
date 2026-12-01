@@ -66,8 +66,10 @@ export default function App() {
     mobile_download_url: '',
   });
   const [isServerOffline, setIsServerOffline] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('synced');
   const handledHandoffRef = useRef(new Set());
   const pendingConvRef = useRef(null);
+  const lastSyncVersionRef = useRef('');
 
   // Auth states
   const [authMode, setAuthMode] = useState('otp');
@@ -243,17 +245,66 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiUrl, user?.id]);
 
-  // Auto-sync conversations & current session when returning from Web or background
+  // Live real-time cloud sync (ChatGPT / Gemini parity): mirror chats, model & theme across Web and Mobile
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active' && user?.id && !isChatLoading) {
-        fetchConversationsList();
-        if (currentConversationId) {
-          loadConversationMessages(currentConversationId);
+    if (!user?.id) return undefined;
+    let cancelled = false;
+    let currentAppState = AppState.currentState;
+
+    const checkCrossDeviceSync = async () => {
+      if (cancelled || isChatLoading || currentAppState !== 'active') return;
+      try {
+        const qs = currentConversationId ? `?conversation_id=${encodeURIComponent(currentConversationId)}` : '';
+        const state = await apiRequest(`${apiUrl}/api/sync/state/${user.id}${qs}`, {
+          headers: { ...getAuthHeaders(user) },
+        }, 8000);
+        if (cancelled || !state?.sync_version) return;
+
+        if (!lastSyncVersionRef.current) {
+          lastSyncVersionRef.current = state.sync_version;
+          setCloudSyncStatus('synced');
+          return;
         }
+
+        if (state.sync_version !== lastSyncVersionRef.current) {
+          lastSyncVersionRef.current = state.sync_version;
+          setCloudSyncStatus('syncing');
+          await fetchConversationsList();
+          if (currentConversationId) {
+            if (state.active_conv_exists === false) {
+              setCurrentConversationId(null);
+              setMessages([]);
+            } else {
+              await loadConversationMessages(currentConversationId);
+            }
+          }
+          if (state.preferred_model && MODEL_OPTIONS.some((m) => m.id === state.preferred_model)) {
+            setSelectedModel((prev) => (prev === state.preferred_model ? prev : state.preferred_model));
+            await AsyncStorage.setItem('engibot_selected_model', state.preferred_model);
+          }
+          if (state.preferred_theme === 'light' || state.preferred_theme === 'dark') {
+            setTheme((prev) => (prev === state.preferred_theme ? prev : state.preferred_theme));
+            await AsyncStorage.setItem('engibot_theme', state.preferred_theme);
+          }
+          if (!cancelled) setCloudSyncStatus('synced');
+        }
+      } catch {
+        // Silent background retry
+      }
+    };
+
+    const timer = setInterval(checkCrossDeviceSync, 4000);
+    const sub = AppState.addEventListener('change', (nextState) => {
+      currentAppState = nextState;
+      if (nextState === 'active') {
+        checkCrossDeviceSync();
       }
     });
-    return () => sub?.remove?.();
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      sub?.remove?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, currentConversationId, isChatLoading, apiUrl]);
 
@@ -270,6 +321,7 @@ export default function App() {
   useEffect(() => {
     if (!user) return undefined;
     let mounted = true;
+    lastSyncVersionRef.current = '';
     apiRequest(`${apiUrl}/api/user/profile/${user.id}`, {
       headers: { ...getAuthHeaders(user) },
     }, 10000)
@@ -279,6 +331,14 @@ export default function App() {
         if (profile.discipline) {
           const matched = DISCIPLINES.find((d) => d.id === profile.discipline);
           if (matched) setActiveDiscipline(matched);
+        }
+        if (profile.preferred_model && MODEL_OPTIONS.some((m) => m.id === profile.preferred_model)) {
+          setSelectedModel(profile.preferred_model);
+          AsyncStorage.setItem('engibot_selected_model', profile.preferred_model).catch(() => {});
+        }
+        if (profile.preferred_theme === 'light' || profile.preferred_theme === 'dark') {
+          setTheme(profile.preferred_theme);
+          AsyncStorage.setItem('engibot_theme', profile.preferred_theme).catch(() => {});
         }
       })
       .catch(() => {});
@@ -298,10 +358,27 @@ export default function App() {
         headers: { ...getAuthHeaders(user) },
       });
       const loadedMsgs = Array.isArray(data) ? data : (data?.messages || []);
-      setMessages(loadedMsgs);
+      setMessages((prev) => {
+        if (prev.some((m) => m.isStreaming)) return prev;
+        const prevLast = prev[prev.length - 1];
+        const nextLast = loadedMsgs[loadedMsgs.length - 1];
+        if (
+          prev.length === loadedMsgs.length &&
+          prevLast?.id === nextLast?.id &&
+          prevLast?.content === nextLast?.content
+        ) {
+          return prev;
+        }
+        return loadedMsgs;
+      });
       setIsServerOffline(false);
     } catch (err) {
-      if (err.isNetworkError) setIsServerOffline(true);
+      if (err.status === 404) {
+        setCurrentConversationId(null);
+        setMessages([]);
+      } else if (err.isNetworkError) {
+        setIsServerOffline(true);
+      }
       console.warn('Could not load conversation messages:', err.message);
     }
   };
@@ -384,6 +461,13 @@ export default function App() {
     const nextTheme = isDark ? 'light' : 'dark';
     setTheme(nextTheme);
     await AsyncStorage.setItem('engibot_theme', nextTheme);
+    if (user?.id && user?.token) {
+      apiRequest(`${apiUrl}/api/user/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+        body: JSON.stringify({ user_id: user.id, preferred_theme: nextTheme }),
+      }, 8000).catch(() => {});
+    }
   };
 
   const isExamPrepAvailable = mode !== 'work' && user?.preferred_mode !== 'work';
@@ -392,6 +476,13 @@ export default function App() {
     setSelectedModel(modelId);
     await AsyncStorage.setItem('engibot_selected_model', modelId);
     setModelPickerVisible(false);
+    if (user?.id && user?.token) {
+      apiRequest(`${apiUrl}/api/user/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+        body: JSON.stringify({ user_id: user.id, preferred_model: modelId }),
+      }, 8000).catch(() => {});
+    }
   };
 
   // ==========================================
@@ -611,6 +702,22 @@ export default function App() {
     setIsChatLoading(false);
     setCurrentConversationId(conv.id);
     setDrawerVisible(false);
+  };
+
+  const handleRenameConversation = async (convId, nextTitle) => {
+    const cleanTitle = String(nextTitle || '').trim();
+    if (!convId || !cleanTitle || !user?.id) return;
+    try {
+      const res = await apiRequest(`${apiUrl}/api/conversations/${convId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
+        body: JSON.stringify({ title: cleanTitle }),
+      }, 12000);
+      setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, title: res?.title || cleanTitle } : c)));
+      lastSyncVersionRef.current = '';
+    } catch (err) {
+      Alert.alert('Rename Failed', err.message);
+    }
   };
 
   const handleDeleteConversation = (conv) => {
@@ -1417,7 +1524,9 @@ export default function App() {
         }}
         onNewChat={handleNewChat}
         onSelectConversation={handleSelectConversation}
+        onRenameConversation={handleRenameConversation}
         onDeleteConversation={handleDeleteConversation}
+        syncStatus={cloudSyncStatus}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
         onOpenWebApp={handleOpenWebVersion}
