@@ -39,6 +39,8 @@ export default function AuthScreen({
   setPhoneInput,
   regDiscipline,
   setRegDiscipline,
+  regMode,
+  setRegMode,
   countdown,
   isAuthLoading,
   authAlert,
@@ -297,7 +299,7 @@ export default function AuthScreen({
               </View>
 
               <Text style={[styles.branchLabel, { color: palette.textSecondary }]}>
-                Select Engineering Branch:
+                Select Engineering Branch (Permanent):
               </Text>
               <View style={styles.branchChipRow}>
                 {DISCIPLINES.map((d) => {
@@ -317,6 +319,72 @@ export default function AuthScreen({
                     </TouchableOpacity>
                   );
                 })}
+              </View>
+
+              <Text style={[styles.branchLabel, { color: palette.textSecondary }]}>
+                Select Operating Mode (Permanent):
+              </Text>
+              <View style={styles.modeGrid}>
+                {[
+                  {
+                    id: 'learn',
+                    title: 'Learn Mode (Student)',
+                    icon: 'school-outline',
+                    desc: 'Step-by-step guidance, formulas & exam prep',
+                  },
+                  {
+                    id: 'work',
+                    title: 'Work Mode (Field)',
+                    icon: 'briefcase-outline',
+                    desc: 'Concise solutions, standards & field codes',
+                  },
+                ].map((opt) => {
+                  const selected = regMode === opt.id;
+                  return (
+                    <TouchableOpacity
+                      key={opt.id}
+                      style={[
+                        styles.modeCard,
+                        {
+                          backgroundColor: selected ? palette.accentSoft : palette.surfaceAlt,
+                          borderColor: selected ? palette.accent : palette.border,
+                        },
+                      ]}
+                      onPress={() => setRegMode && setRegMode(opt.id)}
+                    >
+                      <View style={styles.modeCardHeader}>
+                        <Ionicons
+                          name={opt.icon}
+                          size={15}
+                          color={selected ? palette.accent : palette.textSecondary}
+                        />
+                        <Text
+                          style={[
+                            styles.modeCardTitle,
+                            { color: selected ? palette.text : palette.textSecondary },
+                          ]}
+                        >
+                          {opt.title}
+                        </Text>
+                      </View>
+                      <Text style={[styles.modeCardDesc, { color: palette.textMuted }]}>
+                        {opt.desc}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <View
+                style={[
+                  styles.permanentNoticeBox,
+                  { backgroundColor: palette.accentSoft, borderColor: palette.border },
+                ]}
+              >
+                <Ionicons name="shield-checkmark-outline" size={16} color={palette.accent} />
+                <Text style={[styles.permanentNoticeText, { color: palette.textSecondary }]}>
+                  Permanent Choice: Engineering Branch and Operating Mode are selected once at account creation and cannot be changed later.
+                </Text>
               </View>
 
               <TouchableOpacity
@@ -497,9 +565,29 @@ const styles = StyleSheet.create({
   centerLink: { alignSelf: 'center', marginTop: 14 },
   linkText: { fontSize: 13 },
   branchLabel: { fontSize: 12, marginBottom: 8, marginTop: 2 },
-  branchChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 16 },
+  branchChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 14 },
   chipBtn: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 16 },
   chipText: { fontSize: 12, fontWeight: '600' },
+  modeGrid: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  modeCard: {
+    flex: 1,
+    borderWidth: 1.2,
+    borderRadius: 12,
+    padding: 10,
+  },
+  modeCardHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  modeCardTitle: { fontSize: 12, fontWeight: '700', flexShrink: 1 },
+  modeCardDesc: { fontSize: 11, lineHeight: 15 },
+  permanentNoticeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  permanentNoticeText: { fontSize: 11.5, lineHeight: 16, flex: 1 },
   webBridgeBtn: {
     marginTop: 22,
     flexDirection: 'row',

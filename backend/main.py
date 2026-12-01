@@ -1023,6 +1023,7 @@ def register(auth: UserRegister, db: Session = Depends(get_db)):
     if age < 18:
         raise HTTPException(status_code=400, detail="You must be at least 18 years old to register.")
 
+    normalized_mode = "work" if (auth.preferred_mode or "").strip().lower() == "work" else "learn"
     new_user = User(
         name=auth.name,
         dob=dob_date,
@@ -1031,22 +1032,12 @@ def register(auth: UserRegister, db: Session = Depends(get_db)):
         username=auth.username,
         password=hash_password(auth.password.strip()),
         discipline=auth.discipline or "general",
-        preferred_mode=(auth.preferred_mode or "learn").strip().lower()
+        preferred_mode=normalized_mode
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    token = generate_session_token(new_user.id, new_user.username)
-    return {
-        "id": new_user.id, 
-        "token": token,
-        "username": new_user.username, 
-        "name": new_user.name,
-        "email": new_user.email,
-        "discipline": getattr(new_user, "discipline", "general") or "general",
-        "role": getattr(new_user, "role", "student") or "student",
-        "preferred_mode": getattr(new_user, "preferred_mode", "learn") or "learn"
-    }
+    return _build_auth_session_payload(new_user)
 
 @app.post("/api/register/send-otp")
 def register_send_otp(req: RegisterSendOTPRequest, db: Session = Depends(get_db)):
@@ -1169,7 +1160,7 @@ def register_verify_otp(req: RegisterVerifyOTPRequest, db: Session = Depends(get
         username=username_clean,
         password=hash_password(req.password.strip()),
         discipline=req.discipline or "general",
-        preferred_mode=req.preferred_mode or "learn",
+        preferred_mode=("work" if (req.preferred_mode or "").strip().lower() == "work" else "learn"),
         preferred_language="en"
     )
     db.add(new_user)

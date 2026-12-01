@@ -38,7 +38,7 @@ import CalculatorsModal from './src/components/CalculatorsModal';
 import ExamPrepModal from './src/components/ExamPrepModal';
 import DiagramModal from './src/components/DiagramModal';
 import { ImagePreviewModal } from './src/components/ServerAndImageModals';
-import { DisciplinePickerModal, ModelPickerModal, ToolsSheetModal } from './src/components/PickerModals';
+import { ModelPickerModal, ToolsSheetModal } from './src/components/PickerModals';
 
 const TOP_INSET =
   Platform.OS === 'ios'
@@ -83,6 +83,7 @@ export default function App() {
   const [fullNameInput, setFullNameInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [regDiscipline, setRegDiscipline] = useState('cse');
+  const [regMode, setRegMode] = useState('learn');
   const [countdown, setCountdown] = useState(0);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
   const [authAlert, setAuthAlert] = useState(null);
@@ -101,7 +102,6 @@ export default function App() {
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [refreshingDrawer, setRefreshingDrawer] = useState(false);
   const [modelPickerVisible, setModelPickerVisible] = useState(false);
-  const [disciplinePickerVisible, setDisciplinePickerVisible] = useState(false);
   const [toolsModalVisible, setToolsModalVisible] = useState(false);
   const [calcModalVisible, setCalcModalVisible] = useState(false);
   const [examModalVisible, setExamModalVisible] = useState(false);
@@ -253,7 +253,7 @@ export default function App() {
       if (nextState === 'active' && user?.id && !isChatLoading) {
         fetchConversationsList();
         if (currentConversationId) {
-          loadConversationMessages(currentConversationId, { syncDiscipline: true });
+          loadConversationMessages(currentConversationId);
         }
       }
     });
@@ -295,7 +295,7 @@ export default function App() {
   }, [user?.id, apiUrl]);
 
   // Load selected conversation messages properly (supports { conversation, messages } object)
-  const loadConversationMessages = async (convId, { syncDiscipline = true } = {}) => {
+  const loadConversationMessages = async (convId) => {
     if (!user || !convId) return;
     try {
       const data = await apiRequest(`${apiUrl}/api/conversations/${convId}/messages`, {
@@ -303,10 +303,6 @@ export default function App() {
       });
       const loadedMsgs = Array.isArray(data) ? data : (data?.messages || []);
       setMessages(loadedMsgs);
-      if (syncDiscipline && data?.conversation?.discipline) {
-        const matched = DISCIPLINES.find((d) => d.id === data.conversation.discipline);
-        if (matched) setActiveDiscipline(matched);
-      }
       setIsServerOffline(false);
     } catch (err) {
       if (err.isNetworkError) setIsServerOffline(true);
@@ -316,7 +312,7 @@ export default function App() {
 
   useEffect(() => {
     if (user && currentConversationId) {
-      loadConversationMessages(currentConversationId, { syncDiscipline: true });
+      loadConversationMessages(currentConversationId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentConversationId, user?.id, apiUrl]);
@@ -395,15 +391,6 @@ export default function App() {
   };
 
   const isExamPrepAvailable = mode !== 'work' && user?.preferred_mode !== 'work';
-
-  const toggleMode = async () => {
-    const nextMode = mode === 'learn' ? 'work' : 'learn';
-    setMode(nextMode);
-    if (nextMode === 'work') {
-      setExamModalVisible(false);
-    }
-    await AsyncStorage.setItem('engibot_mode', nextMode);
-  };
 
   const handleSelectModel = async (modelId) => {
     setSelectedModel(modelId);
@@ -516,6 +503,7 @@ export default function App() {
           username: usernameInput.trim(),
           password: passwordInput.trim(),
           discipline: regDiscipline,
+          preferred_mode: regMode,
         }),
       }, 15000);
       await completeLoginSession(data);
@@ -596,6 +584,7 @@ export default function App() {
           await AsyncStorage.removeItem('chat_user');
           await AsyncStorage.removeItem('engibot_mode');
           setUser(null);
+          setActiveDiscipline(DISCIPLINES[0]);
           setMode('learn');
           setExamModalVisible(false);
           setMessages([]);
@@ -630,10 +619,6 @@ export default function App() {
     activeStreamKeyRef.current = null;
     setIsChatLoading(false);
     setCurrentConversationId(conv.id);
-    if (conv.discipline) {
-      const matched = DISCIPLINES.find((d) => d.id === conv.discipline);
-      if (matched) setActiveDiscipline(matched);
-    }
     setDrawerVisible(false);
   };
 
@@ -999,6 +984,8 @@ export default function App() {
           setPhoneInput={setPhoneInput}
           regDiscipline={regDiscipline}
           setRegDiscipline={setRegDiscipline}
+          regMode={regMode}
+          setRegMode={setRegMode}
           countdown={countdown}
           isAuthLoading={isAuthLoading}
           authAlert={authAlert}
@@ -1041,17 +1028,17 @@ export default function App() {
           <Ionicons name="chevron-down" size={14} color={palette.textSecondary} />
         </TouchableOpacity>
 
-        <TouchableOpacity
+        <View
           style={[
             styles.modePill,
             { backgroundColor: mode === 'learn' ? palette.accentSoft : palette.successSoft },
           ]}
-          onPress={toggleMode}
         >
           <Text style={[styles.modePillText, { color: mode === 'learn' ? palette.accent : palette.success }]}>
             {mode === 'learn' ? '🎓 Learn' : '💼 Work'}
           </Text>
-        </TouchableOpacity>
+          <Ionicons name="shield-checkmark" size={12} color={mode === 'learn' ? palette.accent : palette.success} />
+        </View>
 
         <TouchableOpacity style={styles.headerIconBtn} onPress={handleNewChat} accessibilityLabel="New chat">
           <Ionicons name="create-outline" size={23} color={palette.text} />
@@ -1060,16 +1047,18 @@ export default function App() {
 
       {/* Compact Branch & Tools Strip */}
       <View style={[styles.subHeaderBar, { borderBottomColor: palette.border, backgroundColor: palette.surface }]}>
-        <TouchableOpacity
-          style={[styles.branchPill, { backgroundColor: palette.surfaceAlt }]}
-          onPress={() => setDisciplinePickerVisible(true)}
+        <View
+          style={[
+            styles.branchPill,
+            { backgroundColor: palette.surfaceAlt, borderWidth: 1, borderColor: palette.border },
+          ]}
         >
           <Ionicons name={activeDiscipline.icon} size={14} color={activeDiscipline.color || palette.accent} />
           <Text style={[styles.branchPillText, { color: palette.text }]} numberOfLines={1}>
             {activeDiscipline.short}
           </Text>
-          <Ionicons name="chevron-down" size={12} color={palette.textMuted} />
-        </TouchableOpacity>
+          <Ionicons name="shield-checkmark" size={11} color="#2563eb" />
+        </View>
 
         <View style={{ flexDirection: 'row', gap: 6 }}>
           <TouchableOpacity
@@ -1453,7 +1442,6 @@ export default function App() {
         onNewChat={handleNewChat}
         onSelectConversation={handleSelectConversation}
         onDeleteConversation={handleDeleteConversation}
-        onOpenDisciplinePicker={() => setDisciplinePickerVisible(true)}
         onSelectLanguage={handleSelectLanguage}
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
@@ -1466,17 +1454,6 @@ export default function App() {
         isDark={isDark}
         selectedModel={selectedModel}
         onSelectModel={handleSelectModel}
-      />
-
-      <DisciplinePickerModal
-        visible={disciplinePickerVisible}
-        onClose={() => setDisciplinePickerVisible(false)}
-        isDark={isDark}
-        activeDiscipline={activeDiscipline}
-        onSelectDiscipline={(d) => {
-          setActiveDiscipline(d);
-          setDisciplinePickerVisible(false);
-        }}
       />
 
       <ToolsSheetModal
@@ -1562,7 +1539,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   modelPillTitle: { fontSize: 13.5, fontWeight: '700' },
-  modePill: { paddingVertical: 5, paddingHorizontal: 10, borderRadius: 14 },
+  modePill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 5, paddingHorizontal: 10, borderRadius: 14 },
   modePillText: { fontSize: 11.5, fontWeight: '700' },
   subHeaderBar: {
     flexDirection: 'row',

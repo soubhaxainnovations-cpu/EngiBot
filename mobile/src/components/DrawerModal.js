@@ -30,7 +30,6 @@ export default function DrawerModal({
   onNewChat,
   onSelectConversation,
   onDeleteConversation,
-  onOpenDisciplinePicker,
   onSelectLanguage,
   onToggleTheme,
   onLogout,
@@ -79,19 +78,27 @@ export default function DrawerModal({
           </View>
 
           <View style={{ paddingHorizontal: 14, marginBottom: 10 }}>
-            <TouchableOpacity
-              style={[styles.quickBtn, { backgroundColor: palette.surfaceAlt }]}
-              onPress={() => {
-                onClose();
-                onOpenDisciplinePicker();
-              }}
+            <View
+              style={[
+                styles.quickBtn,
+                {
+                  backgroundColor: palette.surfaceAlt,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                },
+              ]}
             >
               <Ionicons name="school-outline" size={18} color={activeDiscipline.color || palette.accent} />
-              <Text style={[styles.quickText, { color: palette.text }]} numberOfLines={1}>
-                {activeDiscipline.name}
-              </Text>
-              <Ionicons name="chevron-forward" size={14} color={palette.textMuted} />
-            </TouchableOpacity>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.quickText, { color: palette.text, flex: 0 }]} numberOfLines={1}>
+                  {activeDiscipline.name}
+                </Text>
+                <Text style={{ fontSize: 10.5, color: palette.textMuted }}>
+                  Permanent Branch • {mode === 'work' ? 'Work Mode' : 'Learn Mode'}
+                </Text>
+              </View>
+              <Ionicons name="shield-checkmark" size={14} color="#2563eb" />
+            </View>
           </View>
 
           {onOpenWebApp && (
