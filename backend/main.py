@@ -206,6 +206,8 @@ class User(Base):
     preferred_language = Column(String, default="en") # 'en', 'hi', 'od', 'te'
     preferred_model = Column(String(60), default="auto")
     preferred_theme = Column(String(20), default="light")
+    allow_model_improvement = Column(Integer, default=1)
+    save_calc_logs = Column(Integer, default=1)
     is_active = Column(Integer, default=1)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -417,6 +419,8 @@ def init_db():
                 ("preferred_language", "VARCHAR(10) DEFAULT 'en'"),
                 ("preferred_model", "VARCHAR(60) DEFAULT 'auto'"),
                 ("preferred_theme", "VARCHAR(20) DEFAULT 'light'"),
+                ("allow_model_improvement", "INTEGER DEFAULT 1"),
+                ("save_calc_logs", "INTEGER DEFAULT 1"),
                 ("is_active", "INTEGER DEFAULT 1"),
                 ("created_at", "TIMESTAMP")
             ]
@@ -696,9 +700,10 @@ def verify_password(plain_password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(plain_password, stored_hash)
 
 def generate_session_token(user_id: int, username: str) -> str:
-    """Generate a tamper-proof cryptographically signed HMAC-SHA256 bearer session token."""
+    """Generate a unique tamper-proof cryptographically signed HMAC-SHA256 bearer session token."""
     timestamp = int(time.time())
-    payload = f"{user_id}:{username}:{timestamp}"
+    nonce = secrets.token_hex(8)
+    payload = f"{user_id}:{username}:{timestamp}:{nonce}"
     sig = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
     raw = f"{payload}:{sig}"
     return base64.urlsafe_b64encode(raw.encode()).decode()
@@ -713,10 +718,14 @@ def verify_session_token(token: str) -> Optional[int]:
             return None
         raw = base64.urlsafe_b64decode(clean_token.encode()).decode()
         parts = raw.split(":")
-        if len(parts) != 4:
+        if len(parts) == 4:
+            uid_str, uname, ts_str, sig = parts
+            payload = f"{uid_str}:{uname}:{ts_str}"
+        elif len(parts) == 5:
+            uid_str, uname, ts_str, nonce, sig = parts
+            payload = f"{uid_str}:{uname}:{ts_str}:{nonce}"
+        else:
             return None
-        uid_str, uname, ts_str, sig = parts
-        payload = f"{uid_str}:{uname}:{ts_str}"
         expected_sig = hmac.new(SESSION_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig, expected_sig):
             return None
@@ -757,6 +766,17 @@ def verify_ownership(target_user_id: int, authorization: Optional[str] = None) -
             raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to access another user's private data.")
     return True
 
+def require_authenticated_ownership(target_user_id: int, authorization: Optional[str] = None) -> int:
+    """Strictly require a valid bearer session token matching target_user_id for account/data controls."""
+    if not authorization:
+        raise HTTPException(status_code=401, detail="Unauthorized: Authentication required.")
+    auth_uid = verify_session_token(authorization)
+    if auth_uid is None:
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired session token.")
+    if auth_uid != target_user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: You do not have permission to access another user's account or data.")
+    return auth_uid
+
 def _build_auth_session_payload(user: User, token: Optional[str] = None) -> Dict[str, Any]:
     """Build normalized authenticated session payload shared across login, OTP, and cross-device handoff."""
     session_token = token or generate_session_token(user.id, user.username)
@@ -772,6 +792,8 @@ def _build_auth_session_payload(user: User, token: Optional[str] = None) -> Dict
         "preferred_language": getattr(user, "preferred_language", "en") or "en",
         "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
         "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
+        "allow_model_improvement": bool(getattr(user, "allow_model_improvement", 1) if getattr(user, "allow_model_improvement", 1) is not None else 1),
+        "save_calc_logs": bool(getattr(user, "save_calc_logs", 1) if getattr(user, "save_calc_logs", 1) is not None else 1),
     }
 
 # ==========================================
@@ -1238,6 +1260,31 @@ class ProfileUpdate(BaseModel):
     preferred_language: Optional[str] = "en"
     preferred_model: Optional[str] = None
     preferred_theme: Optional[str] = None
+    allow_model_improvement: Optional[bool] = None
+    save_calc_logs: Optional[bool] = None
+
+class AccountUpdateRequest(BaseModel):
+    user_id: int
+    name: Optional[str] = None
+    university: Optional[str] = None
+    semester: Optional[int] = None
+    experience_years: Optional[int] = None
+    allow_model_improvement: Optional[bool] = None
+    save_calc_logs: Optional[bool] = None
+
+class ChangePasswordRequest(BaseModel):
+    user_id: int
+    current_password: str
+    new_password: str
+
+class ClearUserDataRequest(BaseModel):
+    user_id: int
+    scope: str = "chats"  # 'chats' | 'calc_logs' | 'all_activity'
+
+class DeleteAccountRequest(BaseModel):
+    user_id: int
+    password: str
+    confirm_text: str
 
 class BeamBendingRequest(BaseModel):
     user_id: Optional[int] = None
@@ -3691,6 +3738,8 @@ def get_user_profile(user_id: int, authorization: Optional[str] = Header(None), 
         "preferred_language": getattr(user, "preferred_language", "en") or "en",
         "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
         "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
+        "allow_model_improvement": bool(getattr(user, "allow_model_improvement", 1) if getattr(user, "allow_model_improvement", 1) is not None else 1),
+        "save_calc_logs": bool(getattr(user, "save_calc_logs", 1) if getattr(user, "save_calc_logs", 1) is not None else 1),
     }
 
 @app.post("/api/user/profile")
@@ -3700,11 +3749,11 @@ def update_user_profile(profile: ProfileUpdate, authorization: Optional[str] = H
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     if profile.name:
-        user.name = profile.name
+        user.name = profile.name.strip()[:120]
     if profile.role:
         user.role = profile.role
     if profile.university:
-        user.university = profile.university
+        user.university = profile.university.strip()[:150]
     if profile.semester is not None:
         user.semester = profile.semester
     # Engineering Branch and Operating Mode are permanently locked at account creation
@@ -3720,6 +3769,10 @@ def update_user_profile(profile: ProfileUpdate, authorization: Optional[str] = H
         user.preferred_model = str(profile.preferred_model).strip()[:60]
     if profile.preferred_theme and str(profile.preferred_theme).strip().lower() in ("light", "dark"):
         user.preferred_theme = str(profile.preferred_theme).strip().lower()
+    if profile.allow_model_improvement is not None:
+        user.allow_model_improvement = 1 if profile.allow_model_improvement else 0
+    if profile.save_calc_logs is not None:
+        user.save_calc_logs = 1 if profile.save_calc_logs else 0
     db.commit()
     db.refresh(user)
     return {
@@ -3736,8 +3789,376 @@ def update_user_profile(profile: ProfileUpdate, authorization: Optional[str] = H
             "preferred_language": user.preferred_language,
             "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
             "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
+            "allow_model_improvement": bool(getattr(user, "allow_model_improvement", 1) if getattr(user, "allow_model_improvement", 1) is not None else 1),
+            "save_calc_logs": bool(getattr(user, "save_calc_logs", 1) if getattr(user, "save_calc_logs", 1) is not None else 1),
         }
     }
+
+# ========================================================
+# User Account & Personal Data Management Controls
+# ========================================================
+
+def _user_bool_pref(user: Optional[User], attr: str, default: bool = True) -> bool:
+    if not user:
+        return default
+    raw = getattr(user, attr, 1 if default else 0)
+    if raw is None:
+        return default
+    return bool(int(raw))
+
+
+def _cleanup_user_local_uploads(db: Session, messages_to_delete: List[ChatMessage]) -> int:
+    """Safely deletes orphaned local files in UPLOAD_DIR referenced exclusively by deleted messages."""
+    if not messages_to_delete:
+        return 0
+    deleting_ids = {m.id for m in messages_to_delete if getattr(m, "id", None) is not None}
+    candidate_urls = {
+        getattr(m, "attachment_url", None)
+        for m in messages_to_delete
+        if getattr(m, "attachment_url", None)
+    }
+    uploads_root = UPLOAD_DIR.resolve()
+    removed = 0
+    for att_url in candidate_urls:
+        clean_url = str(att_url).strip()
+        if not (clean_url.startswith("/uploads/") or clean_url.startswith("/api/uploads/")):
+            continue
+        still_used = (
+            db.query(ChatMessage.id)
+            .filter(ChatMessage.attachment_url == clean_url, ~ChatMessage.id.in_(deleting_ids))
+            .first()
+        )
+        if still_used:
+            continue
+        filename = Path(clean_url.split("?", 1)[0]).name
+        if not filename or filename in (".", ".."):
+            continue
+        try:
+            target_path = (uploads_root / filename).resolve()
+            if target_path.parent == uploads_root and target_path.is_file():
+                target_path.unlink()
+                removed += 1
+        except Exception:
+            pass
+    return removed
+
+
+def _build_user_data_summary(db: Session, user: User) -> Dict[str, Any]:
+    convs_count = db.query(Conversation).filter(Conversation.user_id == user.id).count()
+    msgs = db.query(ChatMessage).filter(ChatMessage.user_id == user.id).all()
+    att_msgs = [m for m in msgs if getattr(m, "attachment_url", None)]
+    att_bytes = sum(int(getattr(m, "file_size", 0) or 0) for m in att_msgs)
+    calc_count = db.query(CalculationLog).filter(CalculationLog.user_id == user.id).count()
+    doubts_count = db.query(EscalatedDoubt).filter(EscalatedDoubt.user_id == user.id).count()
+    usage_rows = db.query(AIUsageLog).filter(AIUsageLog.user_id == user.id).all()
+    total_tokens = sum(int(getattr(u, "total_tokens", 0) or 0) for u in usage_rows)
+
+    return {
+        "account": {
+            "id": user.id,
+            "name": user.name or user.username,
+            "username": user.username,
+            "email": user.email,
+            "role": getattr(user, "role", "student") or "student",
+            "university": getattr(user, "university", "BPUT") or "BPUT",
+            "semester": getattr(user, "semester", 5) or 5,
+            "discipline": getattr(user, "discipline", "general") or "general",
+            "experience_years": getattr(user, "experience_years", 0) or 0,
+            "preferred_mode": getattr(user, "preferred_mode", "learn") or "learn",
+            "preferred_model": getattr(user, "preferred_model", "auto") or "auto",
+            "preferred_theme": getattr(user, "preferred_theme", "light") or "light",
+            "created_at": user.created_at.isoformat() if getattr(user, "created_at", None) else None,
+        },
+        "privacy": {
+            "allow_model_improvement": _user_bool_pref(user, "allow_model_improvement", True),
+            "save_calc_logs": _user_bool_pref(user, "save_calc_logs", True),
+        },
+        "data_summary": {
+            "conversations_count": convs_count,
+            "messages_count": len(msgs),
+            "attachments_count": len(att_msgs),
+            "attachment_bytes": att_bytes,
+            "calculation_logs_count": calc_count,
+            "escalated_doubts_count": doubts_count,
+            "ai_usage_count": len(usage_rows),
+            "total_tokens": total_tokens,
+        },
+    }
+
+
+def _maybe_log_calculation(
+    db: Session,
+    user_id: Optional[int],
+    conversation_id: Optional[int],
+    calculator_type: str,
+    title: str,
+    inputs_obj: Any,
+    assumptions_obj: Any,
+    results_obj: Any,
+    units_used: str,
+    standard_cited: Optional[str] = None,
+):
+    if not user_id:
+        return
+    user = db.query(User).filter(User.id == user_id).first()
+    if user and not _user_bool_pref(user, "save_calc_logs", True):
+        return
+    log = CalculationLog(
+        user_id=user_id,
+        conversation_id=conversation_id,
+        calculator_type=calculator_type,
+        title=title,
+        inputs_json=json.dumps(inputs_obj),
+        assumptions_json=json.dumps(assumptions_obj if assumptions_obj is not None else []),
+        results_json=json.dumps(results_obj),
+        units_used=units_used,
+        standard_cited=standard_cited,
+    )
+    db.add(log)
+    db.commit()
+
+
+@app.get("/api/user/data/summary/{user_id}")
+def get_user_data_summary(user_id: int, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    require_authenticated_ownership(user_id, authorization)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _build_user_data_summary(db, user)
+
+
+@app.patch("/api/user/account")
+def update_user_account_and_privacy(
+    req: AccountUpdateRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    require_authenticated_ownership(req.user_id, authorization)
+    user = db.query(User).filter(User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if req.name is not None:
+        clean_name = req.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Display name cannot be empty.")
+        user.name = clean_name[:120]
+    if req.university is not None:
+        clean_uni = req.university.strip()
+        if clean_uni:
+            user.university = clean_uni[:150]
+    if req.semester is not None:
+        if req.semester < 1 or req.semester > 12:
+            raise HTTPException(status_code=400, detail="Semester must be between 1 and 12.")
+        user.semester = req.semester
+    if req.experience_years is not None:
+        if req.experience_years < 0 or req.experience_years > 70:
+            raise HTTPException(status_code=400, detail="Experience years must be between 0 and 70.")
+        user.experience_years = req.experience_years
+    if req.allow_model_improvement is not None:
+        user.allow_model_improvement = 1 if req.allow_model_improvement else 0
+    if req.save_calc_logs is not None:
+        user.save_calc_logs = 1 if req.save_calc_logs else 0
+
+    db.commit()
+    db.refresh(user)
+    return {
+        "status": "success",
+        "message": "Account & data preferences updated.",
+        **_build_user_data_summary(db, user),
+    }
+
+
+@app.post("/api/user/account/change-password")
+def change_user_password(
+    req: ChangePasswordRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    require_authenticated_ownership(req.user_id, authorization)
+    user = db.query(User).filter(User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if not verify_password((req.current_password or "").strip(), user.password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+
+    new_pw = (req.new_password or "").strip()
+    if len(new_pw) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters long.")
+    if len(new_pw) > 128:
+        raise HTTPException(status_code=400, detail="New password must be 128 characters or fewer.")
+
+    user.password = hash_password(new_pw)
+    db.commit()
+    record_security_event("USER_PASSWORD_CHANGED", severity="INFO", details=f"User #{user.id} updated account password")
+    return {"status": "success", "message": "Password updated successfully."}
+
+
+@app.get("/api/user/data/export/{user_id}")
+def export_user_personal_data(user_id: int, authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    require_authenticated_ownership(user_id, authorization)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    summary = _build_user_data_summary(db, user)
+    convs = db.query(Conversation).filter(Conversation.user_id == user.id).order_by(Conversation.updated_at.desc()).all()
+    exported_convs = []
+    for c in convs:
+        msgs = db.query(ChatMessage).filter(ChatMessage.conversation_id == c.id).order_by(ChatMessage.timestamp.asc()).all()
+        exported_convs.append({
+            "id": c.id,
+            "title": c.title,
+            "discipline": c.discipline,
+            "created_at": c.created_at.isoformat() if c.created_at else None,
+            "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            "messages": [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "content": m.content,
+                    "discipline": m.discipline,
+                    "mode": m.mode,
+                    "model": m.model,
+                    "feedback": m.feedback,
+                    "attachment_url": m.attachment_url,
+                    "attachment_type": m.attachment_type,
+                    "file_name": m.file_name,
+                    "file_size": m.file_size,
+                    "timestamp": m.timestamp.isoformat() if m.timestamp else None,
+                }
+                for m in msgs
+            ],
+        })
+
+    calc_logs = db.query(CalculationLog).filter(CalculationLog.user_id == user.id).order_by(CalculationLog.timestamp.desc()).all()
+    doubts = db.query(EscalatedDoubt).filter(EscalatedDoubt.user_id == user.id).order_by(EscalatedDoubt.created_at.desc()).all()
+
+    payload = {
+        "exported_at": datetime.utcnow().isoformat() + "Z",
+        "service": "EngiBot",
+        **summary,
+        "conversations": exported_convs,
+        "calculation_logs": [
+            {
+                "id": l.id,
+                "calculator_type": l.calculator_type,
+                "title": l.title,
+                "inputs": json.loads(l.inputs_json) if l.inputs_json else {},
+                "results": json.loads(l.results_json) if l.results_json else {},
+                "units": l.units_used,
+                "standard_cited": l.standard_cited,
+                "timestamp": l.timestamp.isoformat() if l.timestamp else None,
+            }
+            for l in calc_logs
+        ],
+        "escalated_doubts": [
+            {
+                "id": d.id,
+                "discipline": d.discipline,
+                "question_summary": d.question_summary,
+                "status": d.status,
+                "resolution_notes": d.resolution_notes,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            }
+            for d in doubts
+        ],
+    }
+
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": f'attachment; filename="engibot-my-data-{user.id}.json"'},
+    )
+
+
+@app.post("/api/user/data/clear")
+def clear_user_personal_data(
+    req: ClearUserDataRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    require_authenticated_ownership(req.user_id, authorization)
+    user = db.query(User).filter(User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    scope = (req.scope or "").strip().lower()
+    if scope not in ("chats", "calc_logs", "all_activity"):
+        raise HTTPException(status_code=400, detail="Invalid clear scope. Use 'chats', 'calc_logs', or 'all_activity'.")
+
+    removed_files = 0
+    if scope in ("chats", "all_activity"):
+        user_msgs = db.query(ChatMessage).filter(ChatMessage.user_id == user.id).all()
+        removed_files = _cleanup_user_local_uploads(db, user_msgs)
+        db.query(CalculationLog).filter(CalculationLog.user_id == user.id).update({"conversation_id": None})
+        db.query(AIUsageLog).filter(AIUsageLog.user_id == user.id).update({"conversation_id": None})
+        db.query(ChatMessage).filter(ChatMessage.user_id == user.id).delete()
+        db.query(Conversation).filter(Conversation.user_id == user.id).delete()
+
+    if scope in ("calc_logs", "all_activity"):
+        db.query(CalculationLog).filter(CalculationLog.user_id == user.id).delete()
+
+    if scope == "all_activity":
+        db.query(EscalatedDoubt).filter(EscalatedDoubt.user_id == user.id).delete()
+        db.query(AIUsageLog).filter(AIUsageLog.user_id == user.id).update({"user_id": None})
+
+    db.commit()
+    record_security_event("USER_DATA_CLEARED", severity="INFO", details=f"User #{user.id} cleared data scope={scope}")
+    return {
+        "status": "success",
+        "scope": scope,
+        "removed_files": removed_files,
+        "message": (
+            "All chat history and attachments permanently deleted."
+            if scope == "chats"
+            else "All calculation audit logs permanently deleted."
+            if scope == "calc_logs"
+            else "All chats, files, calculation logs, and activity history permanently cleared."
+        ),
+        **_build_user_data_summary(db, user),
+    }
+
+
+@app.post("/api/user/account/delete")
+def delete_own_user_account(
+    req: DeleteAccountRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    require_authenticated_ownership(req.user_id, authorization)
+    user = db.query(User).filter(User.id == req.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if user.email and user.email.strip().lower() in [e.lower() for e in ADMIN_EMAILS]:
+        raise HTTPException(status_code=400, detail="Primary administrator account cannot be self-deleted.")
+
+    if (req.confirm_text or "").strip().upper() != "DELETE":
+        raise HTTPException(status_code=400, detail="Please type DELETE to confirm permanent account removal.")
+
+    if not verify_password((req.password or "").strip(), user.password):
+        raise HTTPException(status_code=401, detail="Incorrect account password.")
+
+    user_msgs = db.query(ChatMessage).filter(ChatMessage.user_id == user.id).all()
+    _cleanup_user_local_uploads(db, user_msgs)
+    db.query(AIUsageLog).filter(AIUsageLog.user_id == user.id).update({"user_id": None, "conversation_id": None})
+    db.query(EscalatedDoubt).filter(EscalatedDoubt.user_id == user.id).delete()
+    db.query(ChatMessage).filter(ChatMessage.user_id == user.id).delete()
+    db.query(Conversation).filter(Conversation.user_id == user.id).delete()
+    db.query(CalculationLog).filter(CalculationLog.user_id == user.id).delete()
+    db.query(HandoffToken).filter(HandoffToken.user_id == user.id).delete()
+    if user.email:
+        db.query(EmailOTP).filter(func.lower(EmailOTP.email) == user.email.strip().lower()).delete()
+
+    deleted_uid = user.id
+    deleted_uname = user.username
+    db.delete(user)
+    db.commit()
+
+    revoke_session_token(authorization, user_id=deleted_uid, db=db)
+    record_security_event("USER_SELF_DELETED", severity="INFO", details=f"User #{deleted_uid} ({deleted_uname}) permanently deleted their account and data")
+    return {"status": "success", "message": "Your account and all personal data have been permanently deleted."}
 
 # ========================================================
 # Deterministic Engineering Calculators
@@ -3753,20 +4174,11 @@ def api_beam_bending(req: BeamBendingRequest, db: Session = Depends(get_db)):
             load_val=req.load_val,
             load_pos_m=req.load_pos_m or 0.0
         )
-        if req.user_id:
-            log = CalculationLog(
-                user_id=req.user_id,
-                conversation_id=req.conversation_id,
-                calculator_type="beam_bending",
-                title=res["title"],
-                inputs_json=json.dumps(res["inputs"]),
-                assumptions_json=json.dumps(res["assumptions"]),
-                results_json=json.dumps(res["results"]),
-                units_used=res["units"],
-                standard_cited=res.get("standard_cited")
-            )
-            db.add(log)
-            db.commit()
+        _maybe_log_calculation(
+            db, req.user_id, req.conversation_id,
+            "beam_bending", res["title"], res["inputs"], res["assumptions"], res["results"],
+            res["units"], res.get("standard_cited"),
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3784,20 +4196,11 @@ def api_cable_sizing(req: CableSizingRequest, db: Session = Depends(get_db)):
             insulation=req.insulation or "xlpe",
             max_drop_pct=req.max_drop_pct or 3.0
         )
-        if req.user_id:
-            log = CalculationLog(
-                user_id=req.user_id,
-                conversation_id=req.conversation_id,
-                calculator_type="cable_sizing",
-                title=res["title"],
-                inputs_json=json.dumps(res["inputs"]),
-                assumptions_json=json.dumps(res["assumptions"]),
-                results_json=json.dumps(res["results"]),
-                units_used=res["units"],
-                standard_cited=res.get("standard_cited")
-            )
-            db.add(log)
-            db.commit()
+        _maybe_log_calculation(
+            db, req.user_id, req.conversation_id,
+            "cable_sizing", res["title"], res["inputs"], res["assumptions"], res["results"],
+            res["units"], res.get("standard_cited"),
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3813,20 +4216,11 @@ def api_circuit_analysis(req: CircuitAnalysisRequest, db: Session = Depends(get_
             frequency_hz=req.frequency_hz or 50.0,
             voltage_v=req.voltage_v or 230.0
         )
-        if req.user_id:
-            log = CalculationLog(
-                user_id=req.user_id,
-                conversation_id=req.conversation_id,
-                calculator_type="circuit_analysis",
-                title=res["title"],
-                inputs_json=json.dumps(res["inputs"]),
-                assumptions_json="[]",
-                results_json=json.dumps(res["results"]),
-                units_used=res["units"],
-                standard_cited=res.get("standard_cited")
-            )
-            db.add(log)
-            db.commit()
+        _maybe_log_calculation(
+            db, req.user_id, req.conversation_id,
+            "circuit_analysis", res["title"], res["inputs"], [], res["results"],
+            res["units"], res.get("standard_cited"),
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3838,20 +4232,11 @@ def api_algo_complexity(req: AlgoComplexityRequest, db: Session = Depends(get_db
             algorithm=req.algorithm,
             raw_array=req.raw_array
         )
-        if req.user_id:
-            log = CalculationLog(
-                user_id=req.user_id,
-                conversation_id=req.conversation_id,
-                calculator_type="algo_complexity",
-                title=res["title"],
-                inputs_json=json.dumps(res["inputs"]),
-                assumptions_json="[]",
-                results_json=json.dumps(res["results"]),
-                units_used="Operations & Big-O",
-                standard_cited=res.get("standard_cited")
-            )
-            db.add(log)
-            db.commit()
+        _maybe_log_calculation(
+            db, req.user_id, req.conversation_id,
+            "algo_complexity", res["title"], res["inputs"], [], res["results"],
+            "Operations & Big-O", res.get("standard_cited"),
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -3868,20 +4253,11 @@ def api_stress_strain(req: StressStrainRequest, db: Session = Depends(get_db)):
             delta_l_mm=req.delta_l_mm or 0.0,
             yield_strength_mpa=req.yield_strength_mpa or 250.0
         )
-        if req.user_id:
-            log = CalculationLog(
-                user_id=req.user_id,
-                conversation_id=req.conversation_id,
-                calculator_type="stress_strain",
-                title=res["title"],
-                inputs_json=json.dumps(res["inputs"]),
-                assumptions_json="[]",
-                results_json=json.dumps(res["results"]),
-                units_used=res["units"],
-                standard_cited=res.get("standard_cited")
-            )
-            db.add(log)
-            db.commit()
+        _maybe_log_calculation(
+            db, req.user_id, req.conversation_id,
+            "stress_strain", res["title"], res["inputs"], [], res["results"],
+            res["units"], res.get("standard_cited"),
+        )
         return res
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -5199,6 +5575,8 @@ def admin_export_conversations(
     export_data = []
     for c in convs:
         u = db.query(User).filter(User.id == c.user_id).first()
+        if u and not _user_bool_pref(u, "allow_model_improvement", True):
+            continue
         msgs = db.query(ChatMessage).filter(ChatMessage.conversation_id == c.id).order_by(ChatMessage.timestamp.asc()).all()
         export_data.append({
             "conversation_id": c.id,

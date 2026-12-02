@@ -33,6 +33,7 @@ export default function DrawerModal({
   onToggleTheme,
   onLogout,
   onOpenWebApp,
+  onOpenAccount,
 }) {
   const { width: screenWidth } = useWindowDimensions();
   const palette = getPalette(isDark);
@@ -253,19 +254,38 @@ export default function DrawerModal({
 
           <View style={[styles.bottomSection, { borderTopColor: palette.border }]}>
             <View style={styles.userRow}>
-              <View style={[styles.avatar, { backgroundColor: palette.surfaceAlt }]}>
-                <Text style={{ color: palette.text, fontWeight: '700' }}>
-                  {(user?.name || user?.username || 'U')[0].toUpperCase()}
-                </Text>
-              </View>
-              <View style={{ flex: 1, marginLeft: 10 }}>
-                <Text style={[styles.userName, { color: palette.text }]} numberOfLines={1}>
-                  {user?.name || user?.username}
-                </Text>
-                <Text style={{ color: palette.textSecondary, fontSize: 11 }}>
-                  {(user?.discipline || activeDiscipline.id).toUpperCase()} • {mode.toUpperCase()}
-                </Text>
-              </View>
+              <TouchableOpacity
+                style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+                onPress={() => {
+                  onClose();
+                  if (onOpenAccount) onOpenAccount();
+                }}
+              >
+                <View style={[styles.avatar, { backgroundColor: palette.surfaceAlt }]}>
+                  <Text style={{ color: palette.text, fontWeight: '700' }}>
+                    {(user?.name || user?.username || 'U')[0].toUpperCase()}
+                  </Text>
+                </View>
+                <View style={{ flex: 1, marginLeft: 10 }}>
+                  <Text style={[styles.userName, { color: palette.text }]} numberOfLines={1}>
+                    {user?.name || user?.username}
+                  </Text>
+                  <Text style={{ color: palette.textSecondary, fontSize: 11 }}>
+                    Account &amp; Manage Data
+                  </Text>
+                </View>
+              </TouchableOpacity>
+              {onOpenAccount && (
+                <TouchableOpacity
+                  onPress={() => {
+                    onClose();
+                    onOpenAccount();
+                  }}
+                  style={styles.iconBtn}
+                >
+                  <Ionicons name="settings-outline" size={20} color={palette.accent} />
+                </TouchableOpacity>
+              )}
               <TouchableOpacity onPress={onToggleTheme} style={styles.iconBtn}>
                 <Ionicons name={isDark ? 'sunny-outline' : 'moon-outline'} size={20} color={palette.text} />
               </TouchableOpacity>

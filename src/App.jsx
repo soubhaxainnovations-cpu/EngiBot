@@ -238,6 +238,26 @@ function App() {
 
   // Web <-> Mobile Interlinking & Cross-Device QR Handoff State
   const [showMobileModal, setShowMobileModal] = useState(false)
+
+  // User Account & Data Management State
+  const [showAccountModal, setShowAccountModal] = useState(false)
+  const [accountTab, setAccountTab] = useState('profile')
+  const [accountLoading, setAccountLoading] = useState(false)
+  const [accountSaving, setAccountSaving] = useState(false)
+  const [accountNotice, setAccountNotice] = useState(null)
+  const [accountSummary, setAccountSummary] = useState(null)
+  const [accountForm, setAccountForm] = useState({
+    name: '',
+    university: 'BPUT',
+    semester: 5,
+    experience_years: 0,
+    allow_model_improvement: true,
+    save_calc_logs: true,
+  })
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
+  const [clearConfirmScope, setClearConfirmScope] = useState(null)
+  const [deleteForm, setDeleteForm] = useState({ password: '', confirmText: '' })
+  const [isExportingData, setIsExportingData] = useState(false)
   const [mobileQrMode, setMobileQrMode] = useState('universal')
   const [copiedMobileLink, setCopiedMobileLink] = useState(false)
   const [mobileHandoffState, setMobileHandoffState] = useState({
@@ -2451,17 +2471,269 @@ function App() {
     }
   };
 
-  const handleLogout = () => {
-    const authHeaders = getAuthHeaders()
-    if (authHeaders.Authorization) {
-      fetch(`${API_BASE}/api/auth/logout`, {
+  const fetchAccountDataSummary = async (targetUser = user) => {
+    if (!targetUser?.id || !targetUser?.token) return;
+    setAccountLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/user/data/summary/${targetUser.id}`, {
+        headers: { Authorization: `Bearer ${targetUser.token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Could not load account data summary.');
+      }
+      setAccountSummary(data);
+      const acct = data.account || {};
+      const priv = data.privacy || {};
+      setAccountForm({
+        name: acct.name || targetUser.name || targetUser.username || '',
+        university: acct.university || 'BPUT',
+        semester: acct.semester ?? 5,
+        experience_years: acct.experience_years ?? 0,
+        allow_model_improvement: priv.allow_model_improvement !== false,
+        save_calc_logs: priv.save_calc_logs !== false,
+      });
+    } catch (err) {
+      setAccountNotice({ type: 'error', text: err.message || 'Unable to load account summary.' });
+    } finally {
+      setAccountLoading(false);
+    }
+  };
+
+  const openAccountModal = (initialTab = 'profile') => {
+    if (!user?.id) return;
+    setAccountTab(initialTab);
+    setAccountNotice(null);
+    setClearConfirmScope(null);
+    setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setDeleteForm({ password: '', confirmText: '' });
+    setAccountForm({
+      name: user.name || user.username || '',
+      university: user.university || 'BPUT',
+      semester: user.semester ?? 5,
+      experience_years: user.experience_years ?? 0,
+      allow_model_improvement: user.allow_model_improvement !== false,
+      save_calc_logs: user.save_calc_logs !== false,
+    });
+    setShowAccountModal(true);
+    fetchAccountDataSummary(user);
+  };
+
+  const handleSaveAccountPreferences = async (overrides = null) => {
+    if (!user?.id) return;
+    const nextForm = overrides ? { ...accountForm, ...overrides } : accountForm;
+    if (!String(nextForm.name || '').trim()) {
+      setAccountNotice({ type: 'error', text: 'Display name cannot be empty.' });
+      return;
+    }
+    setAccountSaving(true);
+    setAccountNotice(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/user/account`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          user_id: user.id,
+          name: String(nextForm.name).trim(),
+          university: String(nextForm.university || '').trim() || undefined,
+          semester: Number(nextForm.semester) || 5,
+          experience_years: Number(nextForm.experience_years) || 0,
+          allow_model_improvement: Boolean(nextForm.allow_model_improvement),
+          save_calc_logs: Boolean(nextForm.save_calc_logs),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Failed to update account settings.');
+      }
+      setAccountSummary(data);
+      const acct = data.account || {};
+      const priv = data.privacy || {};
+      setAccountForm({
+        name: acct.name || nextForm.name,
+        university: acct.university || nextForm.university,
+        semester: acct.semester ?? nextForm.semester,
+        experience_years: acct.experience_years ?? nextForm.experience_years,
+        allow_model_improvement: priv.allow_model_improvement !== false,
+        save_calc_logs: priv.save_calc_logs !== false,
+      });
+      setUser(prev => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          name: acct.name || nextForm.name,
+          university: acct.university || prev.university,
+          semester: acct.semester ?? prev.semester,
+          experience_years: acct.experience_years ?? prev.experience_years,
+          allow_model_improvement: priv.allow_model_improvement !== false,
+          save_calc_logs: priv.save_calc_logs !== false,
+        };
+        try { localStorage.setItem('chat_user', JSON.stringify(updated)); } catch { }
+        return updated;
+      });
+      setAccountNotice({ type: 'success', text: data.message || 'Account & data preferences saved.' });
+    } catch (err) {
+      setAccountNotice({ type: 'error', text: err.message || 'Failed to save changes.' });
+    } finally {
+      setAccountSaving(false);
+    }
+  };
+
+  const handleChangeAccountPassword = async (e) => {
+    e.preventDefault();
+    if (!user?.id) return;
+    if (!pwForm.currentPassword || !pwForm.newPassword) {
+      setAccountNotice({ type: 'error', text: 'Please fill in your current and new passwords.' });
+      return;
+    }
+    if (pwForm.newPassword.trim().length < 6) {
+      setAccountNotice({ type: 'error', text: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setAccountNotice({ type: 'error', text: 'New password and confirmation do not match.' });
+      return;
+    }
+    setAccountSaving(true);
+    setAccountNotice(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/user/account/change-password`, {
         method: 'POST',
-        headers: { ...authHeaders },
-      }).catch(() => { })
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          user_id: user.id,
+          current_password: pwForm.currentPassword,
+          new_password: pwForm.newPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Could not update password.');
+      }
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setAccountNotice({ type: 'success', text: data.message || 'Password updated successfully.' });
+    } catch (err) {
+      setAccountNotice({ type: 'error', text: err.message || 'Password update failed.' });
+    } finally {
+      setAccountSaving(false);
+    }
+  };
+
+  const handleExportMyData = async () => {
+    if (!user?.id) return;
+    setIsExportingData(true);
+    setAccountNotice(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/user/data/export/${user.id}`, {
+        headers: { ...getAuthHeaders() },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Failed to export your data.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `engibot-my-data-${user.id}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setAccountNotice({ type: 'success', text: 'Personal data export downloaded as JSON.' });
+    } catch (err) {
+      setAccountNotice({ type: 'error', text: err.message || 'Could not export personal data.' });
+    } finally {
+      setIsExportingData(false);
+    }
+  };
+
+  const handleClearUserData = async (scope) => {
+    if (!user?.id) return;
+    setAccountSaving(true);
+    setAccountNotice(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/user/data/clear`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ user_id: user.id, scope }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Failed to clear selected data.');
+      }
+      setClearConfirmScope(null);
+      setAccountSummary(data);
+      if (scope === 'chats' || scope === 'all_activity') {
+        clearStreamTimers();
+        activeStreamKeyRef.current = null;
+        setConversations([]);
+        setMessages([]);
+        setCurrentConversationId(null);
+      }
+      if (scope === 'calc_logs' || scope === 'all_activity') {
+        setCalculationLogs([]);
+      }
+      setAccountNotice({ type: 'success', text: data.message || 'Selected data cleared permanently.' });
+    } catch (err) {
+      setAccountNotice({ type: 'error', text: err.message || 'Failed to clear data.' });
+    } finally {
+      setAccountSaving(false);
+    }
+  };
+
+  const handleDeleteOwnAccount = async (e) => {
+    e.preventDefault();
+    if (!user?.id) return;
+    if (deleteForm.confirmText.trim().toUpperCase() !== 'DELETE') {
+      setAccountNotice({ type: 'error', text: 'Please type DELETE to confirm permanent account deletion.' });
+      return;
+    }
+    if (!deleteForm.password.trim()) {
+      setAccountNotice({ type: 'error', text: 'Please enter your current password to verify deletion.' });
+      return;
+    }
+    setAccountSaving(true);
+    setAccountNotice(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/user/account/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({
+          user_id: user.id,
+          password: deleteForm.password,
+          confirm_text: deleteForm.confirmText.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || 'Failed to delete account.');
+      }
+      setShowAccountModal(false);
+      handleLogout(true);
+      setAuthAlert({ type: 'info', text: 'Your EngiBot account and all personal data have been permanently deleted.' });
+    } catch (err) {
+      setAccountNotice({ type: 'error', text: err.message || 'Account deletion failed.' });
+    } finally {
+      setAccountSaving(false);
+    }
+  };
+
+  const handleLogout = (skipRemote = false) => {
+    if (!skipRemote) {
+      const authHeaders = getAuthHeaders()
+      if (authHeaders.Authorization) {
+        fetch(`${API_BASE}/api/auth/logout`, {
+          method: 'POST',
+          headers: { ...authHeaders },
+        }).catch(() => { })
+      }
     }
     clearStreamTimers()
     activeStreamKeyRef.current = null
     setIsLoading(false)
+    setShowAccountModal(false)
+    setAccountSummary(null)
     setUser(null)
     localStorage.removeItem('chat_user')
     try { localStorage.removeItem('engibot_mode'); } catch { }
@@ -4724,6 +4996,419 @@ function App() {
   };
 
   // If user is not logged in, render the Auth View
+  const renderAccountModal = () => {
+    if (!showAccountModal || !user) return null;
+    const acct = accountSummary?.account || user;
+    const stats = accountSummary?.data_summary || {};
+    const isAdminUser = user?.email?.toLowerCase() === 'soubhaxainnovations@gmail.com';
+    const userInitial = (acct.name || acct.username || 'U').trim().charAt(0).toUpperCase();
+
+    return (
+      <div className="modal-overlay" onClick={() => setShowAccountModal(false)}>
+        <div className="modal-content medium-dialog account-manager-dialog" onClick={(e) => e.stopPropagation()}>
+          <button type="button" className="modal-close" onClick={() => setShowAccountModal(false)} title="Close">
+            <X size={20} />
+          </button>
+
+          <div className="account-modal-header">
+            <div className="account-avatar-badge">{userInitial}</div>
+            <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+              <h3 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                Account &amp; Manage Your Data
+              </h3>
+              <p style={{ margin: '2px 0 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
+                @{acct.username}{acct.email ? ` • ${acct.email}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="account-refresh-btn"
+              onClick={() => fetchAccountDataSummary(user)}
+              disabled={accountLoading}
+              title="Refresh data counts"
+            >
+              <RefreshCw size={14} className={accountLoading ? 'spinner' : ''} />
+            </button>
+          </div>
+
+          <div className="account-tabs-row">
+            {[
+              { id: 'profile', label: 'Account Profile', icon: User },
+              { id: 'data', label: 'Data Controls', icon: SlidersHorizontal },
+              { id: 'security', label: 'Security & Privacy', icon: Lock },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`account-tab-btn ${accountTab === tab.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setAccountTab(tab.id);
+                    setAccountNotice(null);
+                    setClearConfirmScope(null);
+                  }}
+                >
+                  <Icon size={14} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {accountNotice && (
+            <div className={`account-notice ${accountNotice.type}`}>
+              {accountNotice.type === 'success' ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+              <span>{accountNotice.text}</span>
+            </div>
+          )}
+
+          {accountTab === 'profile' && (
+            <div className="account-section-stack">
+              <div className="account-locked-banner">
+                <ShieldCheck size={16} style={{ color: '#2563eb', flexShrink: 0 }} />
+                <span>
+                  Branch <strong>{activeDiscipline.name}</strong> and Mode <strong>{activeMode === 'learn' ? 'Learn Mode' : 'Work Mode'}</strong> are permanently locked to your account.
+                </span>
+              </div>
+
+              <div className="account-form-grid">
+                <div className="account-field">
+                  <label>Display Name</label>
+                  <input
+                    type="text"
+                    value={accountForm.name}
+                    onChange={(e) => setAccountForm(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="Your full name"
+                  />
+                </div>
+                <div className="account-field">
+                  <label>University / Organization</label>
+                  <input
+                    type="text"
+                    value={accountForm.university}
+                    onChange={(e) => setAccountForm(prev => ({ ...prev, university: e.target.value }))}
+                    placeholder="e.g. BPUT / NIT / Company"
+                  />
+                </div>
+                {!isWorkMode ? (
+                  <div className="account-field">
+                    <label>Current Semester</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={12}
+                      value={accountForm.semester}
+                      onChange={(e) => setAccountForm(prev => ({ ...prev, semester: e.target.value }))}
+                    />
+                  </div>
+                ) : (
+                  <div className="account-field">
+                    <label>Experience (Years)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={70}
+                      value={accountForm.experience_years}
+                      onChange={(e) => setAccountForm(prev => ({ ...prev, experience_years: e.target.value }))}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="account-actions-end">
+                <button
+                  type="button"
+                  className="calc-btn primary"
+                  disabled={accountSaving}
+                  onClick={() => handleSaveAccountPreferences()}
+                >
+                  {accountSaving ? 'Saving...' : 'Save Account Details'}
+                </button>
+              </div>
+
+              <form className="account-card-panel" onSubmit={handleChangeAccountPassword}>
+                <div className="account-card-title">
+                  <Key size={15} />
+                  <span>Change Account Password</span>
+                </div>
+                <div className="account-form-grid">
+                  <div className="account-field">
+                    <label>Current Password</label>
+                    <input
+                      type="password"
+                      value={pwForm.currentPassword}
+                      onChange={(e) => setPwForm(prev => ({ ...prev, currentPassword: e.target.value }))}
+                      placeholder="Current password"
+                    />
+                  </div>
+                  <div className="account-field">
+                    <label>New Password</label>
+                    <input
+                      type="password"
+                      value={pwForm.newPassword}
+                      onChange={(e) => setPwForm(prev => ({ ...prev, newPassword: e.target.value }))}
+                      placeholder="Minimum 6 characters"
+                    />
+                  </div>
+                  <div className="account-field">
+                    <label>Confirm New Password</label>
+                    <input
+                      type="password"
+                      value={pwForm.confirmPassword}
+                      onChange={(e) => setPwForm(prev => ({ ...prev, confirmPassword: e.target.value }))}
+                      placeholder="Re-enter new password"
+                    />
+                  </div>
+                </div>
+                <div className="account-actions-end">
+                  <button type="submit" className="calc-btn secondary" disabled={accountSaving}>
+                    Update Password
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {accountTab === 'data' && (
+            <div className="account-section-stack">
+              <div className="account-stats-grid">
+                <div className="account-stat-card">
+                  <span className="account-stat-value">{stats.conversations_count ?? conversations.length}</span>
+                  <span className="account-stat-label">Chats Saved</span>
+                </div>
+                <div className="account-stat-card">
+                  <span className="account-stat-value">{stats.messages_count ?? messages.length}</span>
+                  <span className="account-stat-label">Messages</span>
+                </div>
+                <div className="account-stat-card">
+                  <span className="account-stat-value">{stats.attachments_count ?? 0}</span>
+                  <span className="account-stat-label">
+                    Files ({formatFileSize(stats.attachment_bytes ?? 0) || '0 B'})
+                  </span>
+                </div>
+                <div className="account-stat-card">
+                  <span className="account-stat-value">{stats.calculation_logs_count ?? calculationLogs.length}</span>
+                  <span className="account-stat-label">Calc Audit Logs</span>
+                </div>
+              </div>
+
+              <div className="account-card-panel">
+                <div className="account-card-title">
+                  <Shield size={15} />
+                  <span>Privacy &amp; Data Usage Preferences</span>
+                </div>
+
+                <label className="account-toggle-row">
+                  <div>
+                    <div className="account-toggle-title">Improve EngiBot for everyone</div>
+                    <div className="account-toggle-desc">
+                      Allow your engineering queries and feedback ratings to be included in anonymized dataset exports. Turn off to opt out.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(accountForm.allow_model_improvement)}
+                    disabled={accountSaving}
+                    onChange={(e) => handleSaveAccountPreferences({ allow_model_improvement: e.target.checked })}
+                  />
+                </label>
+
+                <label className="account-toggle-row">
+                  <div>
+                    <div className="account-toggle-title">Save Calculation Audit Logs</div>
+                    <div className="account-toggle-desc">
+                      Automatically archive engineering calculator formulas, inputs, and standards citations to your Logs history.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(accountForm.save_calc_logs)}
+                    disabled={accountSaving}
+                    onChange={(e) => handleSaveAccountPreferences({ save_calc_logs: e.target.checked })}
+                  />
+                </label>
+              </div>
+
+              <div className="account-card-panel">
+                <div className="account-card-title">
+                  <Download size={15} />
+                  <span>Export Personal Data</span>
+                </div>
+                <p className="account-card-desc">
+                  Download a complete portable JSON archive of your profile, saved chats, uploaded file metadata, and calculation logs.
+                </p>
+                <div className="account-actions-end">
+                  <button
+                    type="button"
+                    className="calc-btn primary"
+                    onClick={handleExportMyData}
+                    disabled={isExportingData}
+                  >
+                    <Download size={14} />
+                    <span>{isExportingData ? 'Preparing Export...' : 'Export My Data (JSON)'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="account-card-panel">
+                <div className="account-card-title">
+                  <Trash2 size={15} style={{ color: '#dc2626' }} />
+                  <span>Clear Stored Activity</span>
+                </div>
+
+                <div className="account-clear-row">
+                  <div>
+                    <div className="account-toggle-title">Delete All Chat History &amp; Files</div>
+                    <div className="account-toggle-desc">Permanently removes all saved conversations, messages, and uploaded files.</div>
+                  </div>
+                  {clearConfirmScope === 'chats' ? (
+                    <div className="account-confirm-btns">
+                      <button type="button" className="account-danger-btn" disabled={accountSaving} onClick={() => handleClearUserData('chats')}>
+                        Confirm Delete
+                      </button>
+                      <button type="button" className="calc-btn secondary" onClick={() => setClearConfirmScope(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="account-outline-danger-btn" onClick={() => setClearConfirmScope('chats')}>
+                      Clear Chats
+                    </button>
+                  )}
+                </div>
+
+                <div className="account-clear-row">
+                  <div>
+                    <div className="account-toggle-title">Delete Calculation Audit Logs</div>
+                    <div className="account-toggle-desc">Clears saved calculator audit records from your account.</div>
+                  </div>
+                  {clearConfirmScope === 'calc_logs' ? (
+                    <div className="account-confirm-btns">
+                      <button type="button" className="account-danger-btn" disabled={accountSaving} onClick={() => handleClearUserData('calc_logs')}>
+                        Confirm Delete
+                      </button>
+                      <button type="button" className="calc-btn secondary" onClick={() => setClearConfirmScope(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="account-outline-danger-btn" onClick={() => setClearConfirmScope('calc_logs')}>
+                      Clear Logs
+                    </button>
+                  )}
+                </div>
+
+                <div className="account-clear-row">
+                  <div>
+                    <div className="account-toggle-title">Clear All Activity History</div>
+                    <div className="account-toggle-desc">Erases chats, files, calculation logs, and usage attribution while keeping your login active.</div>
+                  </div>
+                  {clearConfirmScope === 'all_activity' ? (
+                    <div className="account-confirm-btns">
+                      <button type="button" className="account-danger-btn" disabled={accountSaving} onClick={() => handleClearUserData('all_activity')}>
+                        Confirm Wipe
+                      </button>
+                      <button type="button" className="calc-btn secondary" onClick={() => setClearConfirmScope(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="account-outline-danger-btn" onClick={() => setClearConfirmScope('all_activity')}>
+                      Clear All
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {accountTab === 'security' && (
+            <div className="account-section-stack">
+              <div className="account-card-panel">
+                <div className="account-card-title">
+                  <Smartphone size={15} />
+                  <span>Connected Devices &amp; Session</span>
+                </div>
+                <p className="account-card-desc">
+                  Tokens used: <strong>{stats.ai_usage_count ?? 0}</strong> requests ({stats.total_tokens ?? 0} total tokens). Connect your phone with a one-time encrypted handoff QR or sign out cleanly.
+                </p>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                  <button
+                    type="button"
+                    className="calc-btn secondary"
+                    onClick={() => {
+                      setShowAccountModal(false);
+                      openMobileHandoffModal();
+                    }}
+                  >
+                    <Smartphone size={14} />
+                    <span>Link Mobile App</span>
+                  </button>
+                  {isAdminUser && (
+                    <button
+                      type="button"
+                      className="calc-btn secondary"
+                      onClick={() => {
+                        setShowAccountModal(false);
+                        setShowAdminModal(true);
+                      }}
+                    >
+                      <ShieldCheck size={14} />
+                      <span>Open Admin Panel</span>
+                    </button>
+                  )}
+                  <button type="button" className="calc-btn secondary" onClick={() => handleLogout(false)}>
+                    <LogOut size={14} />
+                    <span>Sign Out This Device</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="account-danger-zone">
+                <div className="account-card-title" style={{ color: '#dc2626' }}>
+                  <AlertTriangle size={16} />
+                  <span>Delete Account Permanently</span>
+                </div>
+                {isAdminUser ? (
+                  <p className="account-card-desc" style={{ marginBottom: 0 }}>
+                    Primary administrator accounts cannot be self-deleted to prevent platform lockout. You can still clear your chats or calculation logs in the Data Controls tab.
+                  </p>
+                ) : (
+                  <form onSubmit={handleDeleteOwnAccount} className="account-section-stack" style={{ marginTop: '8px' }}>
+                    <p className="account-card-desc" style={{ margin: 0 }}>
+                      This permanently removes your account, saved conversations, uploaded attachments, and calculation logs. This action cannot be undone.
+                    </p>
+                    <div className="account-form-grid">
+                      <div className="account-field">
+                        <label>Confirm Password</label>
+                        <input
+                          type="password"
+                          value={deleteForm.password}
+                          onChange={(e) => setDeleteForm(prev => ({ ...prev, password: e.target.value }))}
+                          placeholder="Enter account password"
+                        />
+                      </div>
+                      <div className="account-field">
+                        <label>Type DELETE to confirm</label>
+                        <input
+                          type="text"
+                          value={deleteForm.confirmText}
+                          onChange={(e) => setDeleteForm(prev => ({ ...prev, confirmText: e.target.value }))}
+                          placeholder="DELETE"
+                        />
+                      </div>
+                    </div>
+                    <div className="account-actions-end">
+                      <button type="submit" className="account-danger-btn" disabled={accountSaving}>
+                        <Trash2 size={14} />
+                        <span>{accountSaving ? 'Deleting...' : 'Permanently Delete Account'}</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const renderMobileBridgeModal = () => {
     const qrValue =
       mobileQrMode === 'scheme'
@@ -5791,22 +6476,9 @@ function App() {
         <div className="user-profile">
           <div
             className="user-info"
-            onClick={() => {
-              if (user?.email === 'soubhaxainnovations@gmail.com') {
-                if (!isAdminAuthenticated) {
-                  setAdminLoginStep('email');
-                  setAdminEmailInput('soubhaxainnovations@gmail.com');
-                  setAdminOtpInput('');
-                  setAdminMfaInput('');
-                  setAdminMfaToken('');
-                  setAdminAuthAlert(null);
-                } else {
-                  fetchAdminData(adminTab, adminToken);
-                }
-                setShowAdminModal(true);
-              }
-            }}
-            style={{ cursor: user?.email === 'soubhaxainnovations@gmail.com' ? 'pointer' : 'default' }}
+            onClick={() => openAccountModal('profile')}
+            style={{ cursor: 'pointer', flex: 1, minWidth: 0 }}
+            title="Manage Account & Your Data"
           >
             <User size={18} style={{ flexShrink: 0 }} />
             <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left', overflow: 'hidden', flex: 1 }}>
@@ -5823,9 +6495,41 @@ function App() {
               </div>
             </div>
           </div>
-          <button className="logout-btn" onClick={handleLogout} title="Logout">
-            <LogOut size={16} />
-          </button>
+          <div className="user-profile-actions">
+            {user?.email === 'soubhaxainnovations@gmail.com' && (
+              <button
+                type="button"
+                className="account-settings-btn"
+                onClick={() => {
+                  if (!isAdminAuthenticated) {
+                    setAdminLoginStep('email');
+                    setAdminEmailInput('soubhaxainnovations@gmail.com');
+                    setAdminOtpInput('');
+                    setAdminMfaInput('');
+                    setAdminMfaToken('');
+                    setAdminAuthAlert(null);
+                  } else {
+                    fetchAdminData(adminTab, adminToken);
+                  }
+                  setShowAdminModal(true);
+                }}
+                title="Administrator Control Center"
+              >
+                <ShieldCheck size={16} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="account-settings-btn"
+              onClick={() => openAccountModal('data')}
+              title="Account & Manage Your Data"
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+            <button type="button" className="logout-btn" onClick={() => handleLogout(false)} title="Logout">
+              <LogOut size={16} />
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -6913,7 +7617,7 @@ function App() {
                     { id: 'portrait', label: '9:16 Portrait' },
                     { id: 'cad', label: 'CAD Sheet' },
                   ].map(ar => (
-                    <button 
+                    <button
                       key={ar.id}
                       type="button"
                       className={`aspect-pill ${imageAspectRatio === ar.id ? 'active' : ''}`}
@@ -7129,7 +7833,8 @@ function App() {
         </div>
       )}
 
-      {/* Web <-> Mobile Handoff Modal & Administrator Control Center Modal */}
+      {/* Account & Data Management, Web <-> Mobile Handoff, and Admin Control Center Modals */}
+      {renderAccountModal()}
       {renderMobileBridgeModal()}
       {renderAdminModal()}
     </div>

@@ -36,6 +36,7 @@ import DrawerModal from './src/components/DrawerModal';
 import CalculatorsModal from './src/components/CalculatorsModal';
 import ExamPrepModal from './src/components/ExamPrepModal';
 import DiagramModal from './src/components/DiagramModal';
+import AccountDataModal from './src/components/AccountDataModal';
 import { ImagePreviewModal } from './src/components/ServerAndImageModals';
 import { ModelPickerModal, ToolsSheetModal } from './src/components/PickerModals';
 
@@ -135,6 +136,7 @@ export default function App() {
   const [calcModalVisible, setCalcModalVisible] = useState(false);
   const [examModalVisible, setExamModalVisible] = useState(false);
   const [diagramModalVisible, setDiagramModalVisible] = useState(false);
+  const [accountModalVisible, setAccountModalVisible] = useState(false);
   const [previewImage, setPreviewImage] = useState(null);
 
   const [conversations, setConversations] = useState([]);
@@ -1570,6 +1572,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onLogout={handleLogout}
         onOpenWebApp={handleOpenWebVersion}
+        onOpenAccount={() => setAccountModalVisible(true)}
       />
 
       <ModelPickerModal
@@ -1634,6 +1637,60 @@ export default function App() {
           setMessages((prev) => [...prev, aiMsg]);
           scrollToEnd();
         }}
+      />
+
+      <AccountDataModal
+        visible={accountModalVisible}
+        onClose={() => setAccountModalVisible(false)}
+        isDark={isDark}
+        apiUrl={apiUrl}
+        user={user}
+        activeDiscipline={activeDiscipline}
+        mode={mode}
+        conversationsCount={conversations.length}
+        messagesCount={messages.length}
+        onUserUpdated={async (updates) => {
+          setUser((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, ...updates };
+            AsyncStorage.setItem('chat_user', JSON.stringify(next)).catch(() => {});
+            return next;
+          });
+        }}
+        onDataCleared={(scope) => {
+          if (scope === 'chats' || scope === 'all_activity') {
+            clearMobileStream();
+            activeStreamKeyRef.current = null;
+            setConversations([]);
+            setMessages([]);
+            setCurrentConversationId(null);
+          }
+        }}
+        onAccountDeleted={async () => {
+          clearMobileStream();
+          activeStreamKeyRef.current = null;
+          setIsChatLoading(false);
+          await Promise.all([
+            AsyncStorage.removeItem('chat_user'),
+            AsyncStorage.removeItem('engibot_mode'),
+            AsyncStorage.removeItem('engibot_selected_model'),
+          ]);
+          setUser(null);
+          setActiveDiscipline(DISCIPLINES[0]);
+          setMode('learn');
+          setExamModalVisible(false);
+          setMessages([]);
+          setConversations([]);
+          setCurrentConversationId(null);
+          setDrawerVisible(false);
+          setOtpStep('enter-email');
+          setOtpInput('');
+          setAuthAlert({
+            type: 'info',
+            text: 'Your account and all personal data have been permanently deleted.',
+          });
+        }}
+        onLogout={handleLogout}
       />
 
       <ImagePreviewModal image={previewImage} onClose={() => setPreviewImage(null)} />
