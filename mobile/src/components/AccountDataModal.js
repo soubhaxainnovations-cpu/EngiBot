@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -36,8 +35,6 @@ export default function AccountDataModal({
   conversationsCount = 0,
   messagesCount = 0,
   onUserUpdated,
-  onDataCleared,
-  onAccountDeleted,
   onLogout,
 }) {
   const palette = getPalette(isDark);
@@ -48,9 +45,7 @@ export default function AccountDataModal({
   const [summary, setSummary] = useState(null);
 
   const [nameInput, setNameInput] = useState('');
-  const [universityInput, setUniversityInput] = useState('BPUT');
   const [semesterInput, setSemesterInput] = useState('5');
-  const [expInput, setExpInput] = useState('0');
   const [allowTraining, setAllowTraining] = useState(true);
   const [saveCalcLogs, setSaveCalcLogs] = useState(true);
 
@@ -58,11 +53,7 @@ export default function AccountDataModal({
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
 
-  const [deletePw, setDeletePw] = useState('');
-  const [deleteConfirm, setDeleteConfirm] = useState('');
-
   const isWork = mode === 'work' || user?.preferred_mode === 'work';
-  const isAdminUser = user?.email?.toLowerCase() === 'soubhaxainnovations@gmail.com';
 
   const loadSummary = async () => {
     if (!user?.id || !user?.token) return;
@@ -77,9 +68,7 @@ export default function AccountDataModal({
       const acct = data?.account || {};
       const priv = data?.privacy || {};
       setNameInput(acct.name || user.name || user.username || '');
-      setUniversityInput(acct.university || 'BPUT');
       setSemesterInput(String(acct.semester ?? 5));
-      setExpInput(String(acct.experience_years ?? 0));
       setAllowTraining(priv.allow_model_improvement !== false);
       setSaveCalcLogs(priv.save_calc_logs !== false);
     } catch (err) {
@@ -95,12 +84,8 @@ export default function AccountDataModal({
       setCurrentPw('');
       setNewPw('');
       setConfirmPw('');
-      setDeletePw('');
-      setDeleteConfirm('');
       setNameInput(user.name || user.username || '');
-      setUniversityInput(user.university || 'BPUT');
       setSemesterInput(String(user.semester ?? 5));
-      setExpInput(String(user.experience_years ?? 0));
       setAllowTraining(user.allow_model_improvement !== false);
       setSaveCalcLogs(user.save_calc_logs !== false);
       loadSummary();
@@ -111,9 +96,7 @@ export default function AccountDataModal({
   const handleSaveAccount = async (overrides = null) => {
     if (!user?.id || !user?.token) return;
     const nextName = overrides?.name ?? nameInput;
-    const nextUni = overrides?.university ?? universityInput;
     const nextSem = overrides?.semester ?? Number(semesterInput || 5);
-    const nextExp = overrides?.experience_years ?? Number(expInput || 0);
     const nextTrain = overrides?.allow_model_improvement ?? allowTraining;
     const nextCalc = overrides?.save_calc_logs ?? saveCalcLogs;
 
@@ -132,9 +115,7 @@ export default function AccountDataModal({
           body: JSON.stringify({
             user_id: user.id,
             name: String(nextName).trim(),
-            university: String(nextUni || '').trim() || undefined,
             semester: Math.min(12, Math.max(1, Number(nextSem) || 5)),
-            experience_years: Math.min(70, Math.max(0, Number(nextExp) || 0)),
             allow_model_improvement: Boolean(nextTrain),
             save_calc_logs: Boolean(nextCalc),
           }),
@@ -149,9 +130,7 @@ export default function AccountDataModal({
       if (onUserUpdated) {
         await onUserUpdated({
           name: acct.name || nextName,
-          university: acct.university || nextUni,
           semester: acct.semester ?? nextSem,
-          experience_years: acct.experience_years ?? nextExp,
           allow_model_improvement: priv.allow_model_improvement !== false,
           save_calc_logs: priv.save_calc_logs !== false,
         });
@@ -224,76 +203,6 @@ export default function AccountDataModal({
       });
     } catch (err) {
       setNotice({ type: 'error', text: err.message || 'Failed to export personal data.' });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const confirmClearScope = (scope, label) => {
-    Alert.alert(
-      label,
-      'This permanently removes the selected cloud data from your EngiBot account. Continue?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete Permanently',
-          style: 'destructive',
-          onPress: async () => {
-            setSaving(true);
-            setNotice(null);
-            try {
-              const data = await apiRequest(
-                `${apiUrl}/api/user/data/clear`,
-                {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
-                  body: JSON.stringify({ user_id: user.id, scope }),
-                },
-                20000,
-              );
-              setSummary(data);
-              if (onDataCleared) onDataCleared(scope);
-              setNotice({ type: 'success', text: data.message || 'Selected data cleared.' });
-            } catch (err) {
-              setNotice({ type: 'error', text: err.message || 'Failed to clear data.' });
-            } finally {
-              setSaving(false);
-            }
-          },
-        },
-      ],
-    );
-  };
-
-  const handleDeleteAccount = async () => {
-    if (deleteConfirm.trim().toUpperCase() !== 'DELETE') {
-      setNotice({ type: 'error', text: 'Type DELETE in uppercase to confirm account removal.' });
-      return;
-    }
-    if (!deletePw.trim()) {
-      setNotice({ type: 'error', text: 'Enter your account password to confirm deletion.' });
-      return;
-    }
-    setSaving(true);
-    setNotice(null);
-    try {
-      await apiRequest(
-        `${apiUrl}/api/user/account/delete`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(user) },
-          body: JSON.stringify({
-            user_id: user.id,
-            password: deletePw,
-            confirm_text: deleteConfirm.trim(),
-          }),
-        },
-        20000,
-      );
-      onClose();
-      if (onAccountDeleted) await onAccountDeleted();
-    } catch (err) {
-      setNotice({ type: 'error', text: err.message || 'Failed to delete account.' });
     } finally {
       setSaving(false);
     }
@@ -463,39 +372,6 @@ export default function AccountDataModal({
                     <Text style={[styles.primaryBtnText, { color: palette.primaryText }]}>Export My Data (JSON)</Text>
                   </TouchableOpacity>
                 </View>
-
-                <View style={[styles.card, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
-                  <Text style={[styles.cardTitle, { color: palette.danger }]}>Clear Cloud Activity</Text>
-                  <View style={styles.clearBtnsStack}>
-                    <TouchableOpacity
-                      style={[styles.outlineDangerBtn, { borderColor: palette.danger }]}
-                      onPress={() => confirmClearScope('chats', 'Clear All Chats & Files')}
-                      disabled={saving}
-                    >
-                      <Text style={{ color: palette.danger, fontWeight: '600', fontSize: 13 }}>
-                        Clear All Chats &amp; Uploaded Files
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.outlineDangerBtn, { borderColor: palette.danger }]}
-                      onPress={() => confirmClearScope('calc_logs', 'Clear Calculation Audit Logs')}
-                      disabled={saving}
-                    >
-                      <Text style={{ color: palette.danger, fontWeight: '600', fontSize: 13 }}>
-                        Clear Calculation Audit Logs
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.dangerBtn, { backgroundColor: palette.danger }]}
-                      onPress={() => confirmClearScope('all_activity', 'Clear All Cloud Activity')}
-                      disabled={saving}
-                    >
-                      <Text style={{ color: '#ffffff', fontWeight: '700', fontSize: 13 }}>
-                        Clear All Activity History
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
               </View>
             )}
 
@@ -518,24 +394,17 @@ export default function AccountDataModal({
                     placeholderTextColor={palette.textMuted}
                   />
 
-                  <Text style={[styles.label, { color: palette.textSecondary }]}>University / Organization</Text>
-                  <TextInput
-                    style={[styles.input, { backgroundColor: palette.surface, color: palette.text, borderColor: palette.border }]}
-                    value={universityInput}
-                    onChangeText={setUniversityInput}
-                    placeholder="University or Company"
-                    placeholderTextColor={palette.textMuted}
-                  />
-
-                  <Text style={[styles.label, { color: palette.textSecondary }]}>
-                    {isWork ? 'Experience (Years)' : 'Current Semester (1-12)'}
-                  </Text>
-                  <TextInput
-                    style={[styles.input, { backgroundColor: palette.surface, color: palette.text, borderColor: palette.border }]}
-                    value={isWork ? expInput : semesterInput}
-                    onChangeText={isWork ? setExpInput : setSemesterInput}
-                    keyboardType="numeric"
-                  />
+                  {!isWork && (
+                    <>
+                      <Text style={[styles.label, { color: palette.textSecondary }]}>Current Semester (1-12)</Text>
+                      <TextInput
+                        style={[styles.input, { backgroundColor: palette.surface, color: palette.text, borderColor: palette.border }]}
+                        value={semesterInput}
+                        onChangeText={setSemesterInput}
+                        keyboardType="numeric"
+                      />
+                    </>
+                  )}
 
                   <TouchableOpacity
                     style={[styles.primaryBtn, { backgroundColor: palette.primary, marginTop: 4 }]}
@@ -603,46 +472,6 @@ export default function AccountDataModal({
                     <Text style={{ color: palette.text, fontWeight: '600', fontSize: 13 }}>Sign Out This Device</Text>
                   </TouchableOpacity>
                 </View>
-
-                <View style={[styles.card, { backgroundColor: palette.dangerSoft, borderColor: palette.danger }]}>
-                  <Text style={[styles.cardTitle, { color: palette.danger }]}>Delete Account Permanently</Text>
-                  {isAdminUser ? (
-                    <Text style={[styles.rowDesc, { color: palette.textSecondary }]}>
-                      Primary administrator accounts cannot be self-deleted. Use Data Controls to clear chats or logs instead.
-                    </Text>
-                  ) : (
-                    <>
-                      <Text style={[styles.rowDesc, { color: palette.textSecondary, marginBottom: 10 }]}>
-                        Permanently erases your account, chats, uploaded files, and calculation logs. This cannot be undone.
-                      </Text>
-                      <TextInput
-                        style={[styles.input, { backgroundColor: palette.surface, color: palette.text, borderColor: palette.border }]}
-                        value={deletePw}
-                        onChangeText={setDeletePw}
-                        secureTextEntry
-                        placeholder="Account password"
-                        placeholderTextColor={palette.textMuted}
-                      />
-                      <TextInput
-                        style={[styles.input, { backgroundColor: palette.surface, color: palette.text, borderColor: palette.border }]}
-                        value={deleteConfirm}
-                        onChangeText={setDeleteConfirm}
-                        autoCapitalize="characters"
-                        placeholder="Type DELETE to confirm"
-                        placeholderTextColor={palette.textMuted}
-                      />
-                      <TouchableOpacity
-                        style={[styles.dangerBtn, { backgroundColor: palette.danger }]}
-                        onPress={handleDeleteAccount}
-                        disabled={saving}
-                      >
-                        <Text style={{ color: '#ffffff', fontWeight: '700', fontSize: 13.5 }}>
-                          {saving ? 'Deleting...' : 'Permanently Delete Account'}
-                        </Text>
-                      </TouchableOpacity>
-                    </>
-                  )}
-                </View>
               </View>
             )}
           </ScrollView>
@@ -679,9 +508,6 @@ const styles = StyleSheet.create({
   primaryBtn: { height: 44, borderRadius: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   primaryBtnText: { fontSize: 14, fontWeight: '700' },
   secondaryBtn: { height: 42, borderRadius: 11, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
-  clearBtnsStack: { gap: 8 },
-  outlineDangerBtn: { height: 42, borderRadius: 11, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  dangerBtn: { height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   lockedBox: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 11, padding: 10 },
   label: { fontSize: 12, fontWeight: '600', marginBottom: 4, marginTop: 4 },
   input: { height: 42, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, fontSize: 13.5, marginBottom: 8 },

@@ -1657,39 +1657,6 @@ export default function App() {
             return next;
           });
         }}
-        onDataCleared={(scope) => {
-          if (scope === 'chats' || scope === 'all_activity') {
-            clearMobileStream();
-            activeStreamKeyRef.current = null;
-            setConversations([]);
-            setMessages([]);
-            setCurrentConversationId(null);
-          }
-        }}
-        onAccountDeleted={async () => {
-          clearMobileStream();
-          activeStreamKeyRef.current = null;
-          setIsChatLoading(false);
-          await Promise.all([
-            AsyncStorage.removeItem('chat_user'),
-            AsyncStorage.removeItem('engibot_mode'),
-            AsyncStorage.removeItem('engibot_selected_model'),
-          ]);
-          setUser(null);
-          setActiveDiscipline(DISCIPLINES[0]);
-          setMode('learn');
-          setExamModalVisible(false);
-          setMessages([]);
-          setConversations([]);
-          setCurrentConversationId(null);
-          setDrawerVisible(false);
-          setOtpStep('enter-email');
-          setOtpInput('');
-          setAuthAlert({
-            type: 'info',
-            text: 'Your account and all personal data have been permanently deleted.',
-          });
-        }}
         onLogout={handleLogout}
       />
 

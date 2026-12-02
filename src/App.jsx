@@ -248,15 +248,11 @@ function App() {
   const [accountSummary, setAccountSummary] = useState(null)
   const [accountForm, setAccountForm] = useState({
     name: '',
-    university: 'BPUT',
     semester: 5,
-    experience_years: 0,
     allow_model_improvement: true,
     save_calc_logs: true,
   })
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' })
-  const [clearConfirmScope, setClearConfirmScope] = useState(null)
-  const [deleteForm, setDeleteForm] = useState({ password: '', confirmText: '' })
   const [isExportingData, setIsExportingData] = useState(false)
   const [mobileQrMode, setMobileQrMode] = useState('universal')
   const [copiedMobileLink, setCopiedMobileLink] = useState(false)
@@ -2487,9 +2483,7 @@ function App() {
       const priv = data.privacy || {};
       setAccountForm({
         name: acct.name || targetUser.name || targetUser.username || '',
-        university: acct.university || 'BPUT',
         semester: acct.semester ?? 5,
-        experience_years: acct.experience_years ?? 0,
         allow_model_improvement: priv.allow_model_improvement !== false,
         save_calc_logs: priv.save_calc_logs !== false,
       });
@@ -2504,14 +2498,10 @@ function App() {
     if (!user?.id) return;
     setAccountTab(initialTab);
     setAccountNotice(null);
-    setClearConfirmScope(null);
     setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-    setDeleteForm({ password: '', confirmText: '' });
     setAccountForm({
       name: user.name || user.username || '',
-      university: user.university || 'BPUT',
       semester: user.semester ?? 5,
-      experience_years: user.experience_years ?? 0,
       allow_model_improvement: user.allow_model_improvement !== false,
       save_calc_logs: user.save_calc_logs !== false,
     });
@@ -2535,9 +2525,7 @@ function App() {
         body: JSON.stringify({
           user_id: user.id,
           name: String(nextForm.name).trim(),
-          university: String(nextForm.university || '').trim() || undefined,
           semester: Number(nextForm.semester) || 5,
-          experience_years: Number(nextForm.experience_years) || 0,
           allow_model_improvement: Boolean(nextForm.allow_model_improvement),
           save_calc_logs: Boolean(nextForm.save_calc_logs),
         }),
@@ -2551,9 +2539,7 @@ function App() {
       const priv = data.privacy || {};
       setAccountForm({
         name: acct.name || nextForm.name,
-        university: acct.university || nextForm.university,
         semester: acct.semester ?? nextForm.semester,
-        experience_years: acct.experience_years ?? nextForm.experience_years,
         allow_model_improvement: priv.allow_model_improvement !== false,
         save_calc_logs: priv.save_calc_logs !== false,
       });
@@ -2562,9 +2548,7 @@ function App() {
         const updated = {
           ...prev,
           name: acct.name || nextForm.name,
-          university: acct.university || prev.university,
           semester: acct.semester ?? prev.semester,
-          experience_years: acct.experience_years ?? prev.experience_years,
           allow_model_improvement: priv.allow_model_improvement !== false,
           save_calc_logs: priv.save_calc_logs !== false,
         };
@@ -2645,77 +2629,6 @@ function App() {
       setAccountNotice({ type: 'error', text: err.message || 'Could not export personal data.' });
     } finally {
       setIsExportingData(false);
-    }
-  };
-
-  const handleClearUserData = async (scope) => {
-    if (!user?.id) return;
-    setAccountSaving(true);
-    setAccountNotice(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/user/data/clear`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ user_id: user.id, scope }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail || 'Failed to clear selected data.');
-      }
-      setClearConfirmScope(null);
-      setAccountSummary(data);
-      if (scope === 'chats' || scope === 'all_activity') {
-        clearStreamTimers();
-        activeStreamKeyRef.current = null;
-        setConversations([]);
-        setMessages([]);
-        setCurrentConversationId(null);
-      }
-      if (scope === 'calc_logs' || scope === 'all_activity') {
-        setCalculationLogs([]);
-      }
-      setAccountNotice({ type: 'success', text: data.message || 'Selected data cleared permanently.' });
-    } catch (err) {
-      setAccountNotice({ type: 'error', text: err.message || 'Failed to clear data.' });
-    } finally {
-      setAccountSaving(false);
-    }
-  };
-
-  const handleDeleteOwnAccount = async (e) => {
-    e.preventDefault();
-    if (!user?.id) return;
-    if (deleteForm.confirmText.trim().toUpperCase() !== 'DELETE') {
-      setAccountNotice({ type: 'error', text: 'Please type DELETE to confirm permanent account deletion.' });
-      return;
-    }
-    if (!deleteForm.password.trim()) {
-      setAccountNotice({ type: 'error', text: 'Please enter your current password to verify deletion.' });
-      return;
-    }
-    setAccountSaving(true);
-    setAccountNotice(null);
-    try {
-      const res = await fetch(`${API_BASE}/api/user/account/delete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({
-          user_id: user.id,
-          password: deleteForm.password,
-          confirm_text: deleteForm.confirmText.trim(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail || 'Failed to delete account.');
-      }
-      setShowAccountModal(false);
-      handleLogout(true);
-      setAuthAlert({ type: 'info', text: 'Your EngiBot account and all personal data have been permanently deleted.' });
-    } catch (err) {
-      setAccountNotice({ type: 'error', text: err.message || 'Account deletion failed.' });
-    } finally {
-      setAccountSaving(false);
     }
   };
 
@@ -5046,7 +4959,6 @@ function App() {
                   onClick={() => {
                     setAccountTab(tab.id);
                     setAccountNotice(null);
-                    setClearConfirmScope(null);
                   }}
                 >
                   <Icon size={14} />
@@ -5082,16 +4994,7 @@ function App() {
                     placeholder="Your full name"
                   />
                 </div>
-                <div className="account-field">
-                  <label>University / Organization</label>
-                  <input
-                    type="text"
-                    value={accountForm.university}
-                    onChange={(e) => setAccountForm(prev => ({ ...prev, university: e.target.value }))}
-                    placeholder="e.g. BPUT / NIT / Company"
-                  />
-                </div>
-                {!isWorkMode ? (
+                {!isWorkMode && (
                   <div className="account-field">
                     <label>Current Semester</label>
                     <input
@@ -5100,17 +5003,6 @@ function App() {
                       max={12}
                       value={accountForm.semester}
                       onChange={(e) => setAccountForm(prev => ({ ...prev, semester: e.target.value }))}
-                    />
-                  </div>
-                ) : (
-                  <div className="account-field">
-                    <label>Experience (Years)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={70}
-                      value={accountForm.experience_years}
-                      onChange={(e) => setAccountForm(prev => ({ ...prev, experience_years: e.target.value }))}
                     />
                   </div>
                 )}
@@ -5250,70 +5142,6 @@ function App() {
                   </button>
                 </div>
               </div>
-
-              <div className="account-card-panel">
-                <div className="account-card-title">
-                  <Trash2 size={15} style={{ color: '#dc2626' }} />
-                  <span>Clear Stored Activity</span>
-                </div>
-
-                <div className="account-clear-row">
-                  <div>
-                    <div className="account-toggle-title">Delete All Chat History &amp; Files</div>
-                    <div className="account-toggle-desc">Permanently removes all saved conversations, messages, and uploaded files.</div>
-                  </div>
-                  {clearConfirmScope === 'chats' ? (
-                    <div className="account-confirm-btns">
-                      <button type="button" className="account-danger-btn" disabled={accountSaving} onClick={() => handleClearUserData('chats')}>
-                        Confirm Delete
-                      </button>
-                      <button type="button" className="calc-btn secondary" onClick={() => setClearConfirmScope(null)}>Cancel</button>
-                    </div>
-                  ) : (
-                    <button type="button" className="account-outline-danger-btn" onClick={() => setClearConfirmScope('chats')}>
-                      Clear Chats
-                    </button>
-                  )}
-                </div>
-
-                <div className="account-clear-row">
-                  <div>
-                    <div className="account-toggle-title">Delete Calculation Audit Logs</div>
-                    <div className="account-toggle-desc">Clears saved calculator audit records from your account.</div>
-                  </div>
-                  {clearConfirmScope === 'calc_logs' ? (
-                    <div className="account-confirm-btns">
-                      <button type="button" className="account-danger-btn" disabled={accountSaving} onClick={() => handleClearUserData('calc_logs')}>
-                        Confirm Delete
-                      </button>
-                      <button type="button" className="calc-btn secondary" onClick={() => setClearConfirmScope(null)}>Cancel</button>
-                    </div>
-                  ) : (
-                    <button type="button" className="account-outline-danger-btn" onClick={() => setClearConfirmScope('calc_logs')}>
-                      Clear Logs
-                    </button>
-                  )}
-                </div>
-
-                <div className="account-clear-row">
-                  <div>
-                    <div className="account-toggle-title">Clear All Activity History</div>
-                    <div className="account-toggle-desc">Erases chats, files, calculation logs, and usage attribution while keeping your login active.</div>
-                  </div>
-                  {clearConfirmScope === 'all_activity' ? (
-                    <div className="account-confirm-btns">
-                      <button type="button" className="account-danger-btn" disabled={accountSaving} onClick={() => handleClearUserData('all_activity')}>
-                        Confirm Wipe
-                      </button>
-                      <button type="button" className="calc-btn secondary" onClick={() => setClearConfirmScope(null)}>Cancel</button>
-                    </div>
-                  ) : (
-                    <button type="button" className="account-outline-danger-btn" onClick={() => setClearConfirmScope('all_activity')}>
-                      Clear All
-                    </button>
-                  )}
-                </div>
-              </div>
             </div>
           )}
 
@@ -5357,50 +5185,6 @@ function App() {
                     <span>Sign Out This Device</span>
                   </button>
                 </div>
-              </div>
-
-              <div className="account-danger-zone">
-                <div className="account-card-title" style={{ color: '#dc2626' }}>
-                  <AlertTriangle size={16} />
-                  <span>Delete Account Permanently</span>
-                </div>
-                {isAdminUser ? (
-                  <p className="account-card-desc" style={{ marginBottom: 0 }}>
-                    Primary administrator accounts cannot be self-deleted to prevent platform lockout. You can still clear your chats or calculation logs in the Data Controls tab.
-                  </p>
-                ) : (
-                  <form onSubmit={handleDeleteOwnAccount} className="account-section-stack" style={{ marginTop: '8px' }}>
-                    <p className="account-card-desc" style={{ margin: 0 }}>
-                      This permanently removes your account, saved conversations, uploaded attachments, and calculation logs. This action cannot be undone.
-                    </p>
-                    <div className="account-form-grid">
-                      <div className="account-field">
-                        <label>Confirm Password</label>
-                        <input
-                          type="password"
-                          value={deleteForm.password}
-                          onChange={(e) => setDeleteForm(prev => ({ ...prev, password: e.target.value }))}
-                          placeholder="Enter account password"
-                        />
-                      </div>
-                      <div className="account-field">
-                        <label>Type DELETE to confirm</label>
-                        <input
-                          type="text"
-                          value={deleteForm.confirmText}
-                          onChange={(e) => setDeleteForm(prev => ({ ...prev, confirmText: e.target.value }))}
-                          placeholder="DELETE"
-                        />
-                      </div>
-                    </div>
-                    <div className="account-actions-end">
-                      <button type="submit" className="account-danger-btn" disabled={accountSaving}>
-                        <Trash2 size={14} />
-                        <span>{accountSaving ? 'Deleting...' : 'Permanently Delete Account'}</span>
-                      </button>
-                    </div>
-                  </form>
-                )}
               </div>
             </div>
           )}
