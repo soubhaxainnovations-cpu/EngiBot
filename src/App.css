@@ -1357,13 +1357,16 @@
   gap: 4px;
   border-radius: 12px;
   overflow: hidden;
-  max-width: 380px;
+  max-width: min(640px, 100%);
 }
 
 .chat-image-preview {
+  width: auto;
   max-width: 100%;
-  max-height: 280px;
-  object-fit: cover;
+  height: auto;
+  max-height: 460px;
+  object-fit: contain;
+  background: #070d1e;
   border-radius: 10px;
   cursor: pointer;
   transition: transform 0.2s, box-shadow 0.2s;
@@ -2055,10 +2058,11 @@
 
 .generated-image-preview-wrap {
   width: 100%;
-  max-height: 420px;
+  max-height: 520px;
   border-radius: 10px;
   overflow: hidden;
-  background: #0f172a;
+  background: #070d1e;
+  border: 1px solid #1e293b;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2066,8 +2070,10 @@
 }
 
 .generated-image-preview {
-  width: 100%;
-  max-height: 420px;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 520px;
   object-fit: contain;
   display: block;
 }

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { 
+import {
   Bot, User, Send, Key,
   Cpu, HardHat, Radio, Zap, Wrench, MessageSquare, LogOut,
   Mail, ShieldCheck, ArrowRight, ArrowLeft, RefreshCw, AlertCircle, CheckCircle2, Edit3, Sparkles, UserPlus,
@@ -13,6 +13,13 @@ import {
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
 import './App.css'
+
+const IMAGE_SIZE_PRESETS = {
+  square: { standard: [768, 768], hd: [1080, 1080], uhd: [1440, 1440] },
+  landscape: { standard: [1024, 576], hd: [1408, 792], uhd: [1920, 1080] },
+  portrait: { standard: [576, 1024], hd: [792, 1408], uhd: [1080, 1920] },
+  cad: { standard: [1200, 800], hd: [1400, 900], uhd: [1920, 1200] },
+}
 
 const formatFileSize = (bytes) => {
   if (!bytes && bytes !== 0) return ''
@@ -173,7 +180,7 @@ function App() {
           if (found) return found
         }
       }
-    } catch {}
+    } catch { }
     return DISCIPLINES[0]
   })
   const [messages, setMessages] = useState([])
@@ -207,20 +214,20 @@ function App() {
     setSelectedModel(modelId)
     try {
       localStorage.setItem('engibot_selected_model', modelId)
-    } catch {}
+    } catch { }
     setIsModelDropdownOpen(false)
     if (user?.id && user?.token) {
       fetch(`${API_BASE}/api/user/profile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ user_id: user.id, preferred_model: modelId }),
-      }).catch(() => {})
+      }).catch(() => { })
     }
   }
 
   const currentModelConfig = MODEL_OPTIONS.find(m => m.id === selectedModel) || MODEL_OPTIONS[0]
   const CurrentModelIcon = currentModelConfig.icon
-  
+
   // ChatGPT-style Conversation History state
   const [conversations, setConversations] = useState([])
   const [currentConversationId, setCurrentConversationId] = useState(null)
@@ -313,7 +320,8 @@ function App() {
   const [showImageModal, setShowImageModal] = useState(false)
   const [imagePrompt, setImagePrompt] = useState('')
   const [imageStyle, setImageStyle] = useState('schematic')
-  const [imageAspectRatio, setImageAspectRatio] = useState('square')
+  const [imageAspectRatio, setImageAspectRatio] = useState('landscape')
+  const [imageSizePreset, setImageSizePreset] = useState('hd')
   const [imageResearchModel, setImageResearchModel] = useState('auto')
   const [showResearchDossier, setShowResearchDossier] = useState(true)
   const [isGeneratingImage, setIsGeneratingImage] = useState(false)
@@ -379,7 +387,7 @@ function App() {
   const [examTopic, setExamTopic] = useState('')
   const [examResult, setExamResult] = useState(null)
   const [examLoading, setExamLoading] = useState(false)
-  
+
   // ==========================================
   // Administrator Control Center & Dual-Factor Auth State
   // ==========================================
@@ -572,7 +580,7 @@ function App() {
       .then(data => {
         if (data) setPlatformConfig(data);
       })
-      .catch(() => {});
+      .catch(() => { });
     if (adminToken) {
       verifyAdminSession(adminToken);
     }
@@ -625,7 +633,7 @@ function App() {
         return true;
       } else {
         setIsAdminAuthenticated(false);
-        try { localStorage.removeItem('engibot_admin_token'); } catch {}
+        try { localStorage.removeItem('engibot_admin_token'); } catch { }
         setAdminToken('');
         return false;
       }
@@ -638,7 +646,7 @@ function App() {
   const handleAdminAuthExpired = () => {
     setIsAdminAuthenticated(false);
     setAdminToken('');
-    try { localStorage.removeItem('engibot_admin_token'); } catch {}
+    try { localStorage.removeItem('engibot_admin_token'); } catch { }
     setAdminLoginStep('email');
     setAdminAuthAlert({ type: 'error', message: 'Admin session expired. Please re-authenticate via Dual-Factor MFA.' });
   };
@@ -897,12 +905,12 @@ function App() {
       }
       if (res.ok) {
         setPlatformConfig(prev => ({ ...prev, maintenance_mode: newMode }));
-        setAdminActionNotice({ 
-          type: 'success', 
-          message: newMode ? 'System status switched to Maintenance Mode.' : 'Bot returned to Active Online Status.' 
+        setAdminActionNotice({
+          type: 'success',
+          message: newMode ? 'System status switched to Maintenance Mode.' : 'Bot returned to Active Online Status.'
         });
       }
-    } catch {}
+    } catch { }
   };
 
   const handleTestKbQuery = async (e) => {
@@ -1024,7 +1032,7 @@ function App() {
       if (res.ok && data.status === 'success') {
         const token = data.admin_token || data.token;
         setAdminToken(token);
-        try { localStorage.setItem('engibot_admin_token', token); } catch {}
+        try { localStorage.setItem('engibot_admin_token', token); } catch { }
         setIsAdminAuthenticated(true);
         setAdminAuthEmail(data.admin?.email || data.email || data.admin_email || 'soubhaxainnovations@gmail.com');
         setAdminAuthAlert(null);
@@ -1046,7 +1054,7 @@ function App() {
   };
 
   const handleAdminLogout = () => {
-    try { localStorage.removeItem('engibot_admin_token'); } catch {}
+    try { localStorage.removeItem('engibot_admin_token'); } catch { }
     setAdminToken('');
     setIsAdminAuthenticated(false);
     setAdminLoginStep('email');
@@ -1082,7 +1090,7 @@ function App() {
       return;
     }
     const newStatus = targetUser.is_active === 1 ? 0 : 1;
-    const confirmMsg = newStatus === 0 
+    const confirmMsg = newStatus === 0
       ? `Are you sure you want to suspend user "${targetUser.name || targetUser.username}"?`
       : `Activate user "${targetUser.name || targetUser.username}"?`;
     if (!window.confirm(confirmMsg)) return;
@@ -1135,7 +1143,7 @@ function App() {
       setAdminActionNotice({ type: 'error', message: 'Error deleting user.' });
     }
   };
-  
+
   const messagesEndRef = useRef(null)
   const streamAbortRef = useRef(null)
   const streamTimerRef = useRef(null)
@@ -1152,7 +1160,7 @@ function App() {
       streamTimerRef.current = null
     }
     if (streamAbortRef.current) {
-      try { streamAbortRef.current.abort() } catch {}
+      try { streamAbortRef.current.abort() } catch { }
       streamAbortRef.current = null
     }
   }
@@ -1170,10 +1178,10 @@ function App() {
         prev.map(m =>
           m.clientKey === activeKey
             ? {
-                ...m,
-                content: m.content || 'Generation stopped.',
-                isStreaming: false,
-              }
+              ...m,
+              content: m.content || 'Generation stopped.',
+              isStreaming: false,
+            }
             : m
         )
       )
@@ -1223,7 +1231,7 @@ function App() {
     }
     const nextMode = data?.preferred_mode === 'work' ? 'work' : 'learn';
     setActiveMode(nextMode);
-    try { localStorage.setItem('engibot_mode', nextMode); } catch {}
+    try { localStorage.setItem('engibot_mode', nextMode); } catch { }
     if (nextMode === 'work') {
       setShowExamModal(false);
     }
@@ -1266,7 +1274,7 @@ function App() {
         const data = await res.json();
         if (data.preferred_mode) {
           setActiveMode(data.preferred_mode);
-          try { localStorage.setItem('engibot_mode', data.preferred_mode); } catch {}
+          try { localStorage.setItem('engibot_mode', data.preferred_mode); } catch { }
         }
         if (data.discipline) {
           const matchedBranch = DISCIPLINES.find(d => d.id === data.discipline);
@@ -1274,7 +1282,7 @@ function App() {
         }
         if (data.preferred_model && MODEL_OPTIONS.some(m => m.id === data.preferred_model)) {
           setSelectedModel(data.preferred_model);
-          try { localStorage.setItem('engibot_selected_model', data.preferred_model); } catch {}
+          try { localStorage.setItem('engibot_selected_model', data.preferred_model); } catch { }
         }
       }
     } catch (e) {
@@ -1380,7 +1388,7 @@ function App() {
           }
           if (state.preferred_model && MODEL_OPTIONS.some(m => m.id === state.preferred_model)) {
             setSelectedModel(prev => (prev === state.preferred_model ? prev : state.preferred_model));
-            try { localStorage.setItem('engibot_selected_model', state.preferred_model); } catch {}
+            try { localStorage.setItem('engibot_selected_model', state.preferred_model); } catch { }
           }
         }
       } catch {
@@ -1505,7 +1513,7 @@ function App() {
         try {
           const errJson = await res.json();
           errDetail = errJson?.detail || errDetail;
-        } catch {}
+        } catch { }
         throw new Error(errDetail);
       }
       const data = await res.json();
@@ -1527,15 +1535,7 @@ function App() {
     setIsGeneratingImage(true);
     setImageGenError(null);
 
-    let width = 768;
-    let height = 768;
-    if (imageAspectRatio === 'landscape') {
-      width = 1024;
-      height = 576;
-    } else if (imageAspectRatio === 'portrait') {
-      width = 576;
-      height = 1024;
-    }
+    const [width, height] = IMAGE_SIZE_PRESETS[imageAspectRatio]?.[imageSizePreset] || [1408, 792];
 
     const payload = {
       prompt: promptToUse,
@@ -1565,7 +1565,7 @@ function App() {
           try {
             const errData = await res.json();
             errDetail = errData.detail || errData.message || errDetail;
-          } catch {}
+          } catch { }
           throw new Error(errDetail);
         }
 
@@ -1775,8 +1775,8 @@ function App() {
     utterance.pitch = 1.0;
 
     const voices = window.speechSynthesis.getVoices();
-    const naturalVoice = voices.find(v => v.lang.startsWith('en') && (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Neural'))) 
-      || voices.find(v => v.lang.startsWith('en')) 
+    const naturalVoice = voices.find(v => v.lang.startsWith('en') && (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Neural')))
+      || voices.find(v => v.lang.startsWith('en'))
       || voices[0];
     if (naturalVoice) {
       utterance.voice = naturalVoice;
@@ -1829,7 +1829,7 @@ function App() {
     reader.onload = () => {
       const base64Data = reader.result;
 
-      const isText = file.type.startsWith('text/') || 
+      const isText = file.type.startsWith('text/') ||
         ['.txt', '.py', '.c', '.cpp', '.h', '.java', '.js', '.jsx', '.ts', '.tsx', '.html', '.css', '.md', '.json', '.csv', '.sql']
           .some(ext => file.name.toLowerCase().endsWith(ext));
 
@@ -1958,7 +1958,7 @@ function App() {
       setAdminOtpInput('')
       setAdminMfaInput('')
       setAdminMfaToken('')
-      try { localStorage.removeItem('engibot_admin_token'); } catch {}
+      try { localStorage.removeItem('engibot_admin_token'); } catch { }
       try {
         const res = await fetch(`${API_BASE}/api/admin/login/send-otp`, {
           method: 'POST',
@@ -1996,7 +1996,7 @@ function App() {
       let data = null
       try {
         data = await res.json()
-      } catch (e) {}
+      } catch (e) { }
 
       if (!res.ok) {
         if (res.status === 404) {
@@ -2015,9 +2015,9 @@ function App() {
       setOtpInput(data?.demo_otp || '')
       setIsServerOffline(false)
 
-      setAuthAlert({ 
-        type: data?.demo_otp ? 'warning' : 'success', 
-        text: data?.message || `Verification code sent to ${emailClean}. Check your mail inbox.` 
+      setAuthAlert({
+        type: data?.demo_otp ? 'warning' : 'success',
+        text: data?.message || `Verification code sent to ${emailClean}. Check your mail inbox.`
       })
     } catch (err) {
       console.error(err)
@@ -2302,7 +2302,7 @@ function App() {
       let data = null
       try {
         data = await res.json()
-      } catch (e) {}
+      } catch (e) { }
 
       if (!res.ok) {
         throw new Error(data?.detail || data?.message || `Registration verification failed (${res.status})`)
@@ -2457,14 +2457,14 @@ function App() {
       fetch(`${API_BASE}/api/auth/logout`, {
         method: 'POST',
         headers: { ...authHeaders },
-      }).catch(() => {})
+      }).catch(() => { })
     }
     clearStreamTimers()
     activeStreamKeyRef.current = null
     setIsLoading(false)
     setUser(null)
     localStorage.removeItem('chat_user')
-    try { localStorage.removeItem('engibot_mode'); } catch {}
+    try { localStorage.removeItem('engibot_mode'); } catch { }
     setActiveMode('learn')
     setShowExamModal(false)
     setMessages([])
@@ -2477,7 +2477,7 @@ function App() {
 
   const handleSendMessage = async (e) => {
     e?.preventDefault()
-    
+
     if ((!input.trim() && !selectedFile) || isLoading || isUploading) {
       return
     }
@@ -2528,8 +2528,8 @@ function App() {
     }
 
     const sentMessage = input.trim() || (selectedFile ? `Shared ${selectedFile.type}: ${selectedFile.name}` : '')
-    const userMessage = { 
-      role: 'user', 
+    const userMessage = {
+      role: 'user',
       content: sentMessage,
       attachment_url: fileUrl,
       attachment_type: fileType,
@@ -2653,11 +2653,11 @@ function App() {
         const fallbackRes = streamRes.ok
           ? streamRes
           : await fetch(`${API_BASE}/api/chat`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(chatPayload),
-              signal: abortController.signal,
-            })
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(chatPayload),
+            signal: abortController.signal,
+          })
         if (!fallbackRes.ok) {
           let errMsg = `Server returned status ${fallbackRes.status}`
           try {
@@ -2714,12 +2714,12 @@ function App() {
                     prev.map(m =>
                       m.clientKey === streamKey
                         ? {
-                            ...m,
-                            attachment_url: ev.attachment_url,
-                            attachment_type: ev.attachment_type,
-                            file_name: ev.file_name,
-                            file_size: ev.file_size,
-                          }
+                          ...m,
+                          attachment_url: ev.attachment_url,
+                          attachment_type: ev.attachment_type,
+                          file_name: ev.file_name,
+                          file_size: ev.file_size,
+                        }
                         : m
                     )
                   )
@@ -2792,7 +2792,7 @@ function App() {
     if (!showAdminModal) return null;
 
     return (
-      <div 
+      <div
         className="modal-overlay admin-overlay"
         onClick={(e) => {
           if (e.target === e.currentTarget) {
@@ -2895,9 +2895,9 @@ function App() {
                     />
                   </div>
                 </div>
-                <button 
-                  type="submit" 
-                  className="primary-btn admin-action-btn" 
+                <button
+                  type="submit"
+                  className="primary-btn admin-action-btn"
                   disabled={adminAuthLoading || adminOtpInput.length !== 6}
                 >
                   {adminAuthLoading ? <RefreshCw size={16} className="spinner" /> : <ArrowRight size={16} />}
@@ -2949,7 +2949,7 @@ function App() {
                 <div className="mfa-qr-section">
                   <div className="mfa-qr-canvas-box">
                     {adminTotpUri ? (
-                      <QRCodeSVG 
+                      <QRCodeSVG
                         value={adminTotpUri}
                         size={170}
                         level="M"
@@ -2989,7 +2989,7 @@ function App() {
                                 navigator.clipboard.writeText(adminTotpSecret);
                                 setCopiedSecret(true);
                                 setTimeout(() => setCopiedSecret(false), 2200);
-                              } catch {}
+                              } catch { }
                             }}
                           >
                             {copiedSecret ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
@@ -3026,9 +3026,9 @@ function App() {
                   </span>
                 </div>
 
-                <button 
-                  type="submit" 
-                  className="primary-btn admin-action-btn" 
+                <button
+                  type="submit"
+                  className="primary-btn admin-action-btn"
                   disabled={adminAuthLoading || !adminMfaInput.trim()}
                 >
                   {adminAuthLoading ? <RefreshCw size={16} className="spinner" /> : <ShieldCheck size={16} />}
@@ -3075,8 +3075,8 @@ function App() {
                   <span className="admin-mail-text">{adminAuthEmail || 'soubhaxainnovations@gmail.com'}</span>
                   <span className="admin-role-tag">Super Admin</span>
                 </div>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   className="admin-dash-btn"
                   onClick={() => fetchAdminData(adminTab, adminToken)}
                   title="Refresh Data"
@@ -3084,8 +3084,8 @@ function App() {
                   <RefreshCw size={14} className={adminLoadingData ? "spinner" : ""} />
                   <span>Refresh</span>
                 </button>
-                <button 
-                  type="button" 
+                <button
+                  type="button"
                   className="admin-dash-btn logout"
                   onClick={handleAdminLogout}
                   title="Sign Out of Admin Portal"
@@ -3101,56 +3101,56 @@ function App() {
 
             {/* Tab Navigation */}
             <div className="admin-tabs-nav">
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'analytics' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('analytics')}
               >
                 <BarChart3 size={16} />
                 <span>Dashboard & Analytics</span>
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'config' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('config')}
               >
                 <SlidersHorizontal size={16} />
                 <span>Bot Config & Prompts</span>
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'conversations' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('conversations')}
               >
                 <MessageSquare size={16} />
                 <span>Chat Transcripts</span>
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'users' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('users')}
               >
                 <Users size={16} />
                 <span>User Management</span>
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'kb' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('kb')}
               >
                 <BookOpen size={16} />
                 <span>Standards & KB</span>
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'security' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('security')}
               >
                 <Shield size={16} />
                 <span>Security & Audit</span>
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className={`admin-tab-item ${adminTab === 'billing' ? 'active' : ''}`}
                 onClick={() => handleSwitchAdminTab('billing')}
               >
@@ -3434,8 +3434,8 @@ function App() {
                               <span className="bar-stat"><strong>{b.count}</strong> queries ({b.percentage}%)</span>
                             </div>
                             <div className="bar-track">
-                              <div 
-                                className={`bar-fill branch-fill-${b.id}`} 
+                              <div
+                                className={`bar-fill branch-fill-${b.id}`}
                                 style={{ width: `${b.percentage > 0 ? Math.max(b.percentage, 4) : 0}%` }}
                               ></div>
                             </div>
@@ -3568,8 +3568,8 @@ function App() {
                                 {row.map((val, cIdx) => {
                                   const isDiagonal = rIdx === cIdx;
                                   return (
-                                    <td 
-                                      key={cIdx} 
+                                    <td
+                                      key={cIdx}
                                       className={`cm-cell ${isDiagonal ? 'diagonal' : val > 0 ? 'mismatch' : 'zero'}`}
                                       title={`Actual: ${classes[rIdx]} | Predicted: ${classes[cIdx]} = ${val} queries`}
                                     >
@@ -4587,7 +4587,7 @@ function App() {
                       </span>
                     </div>
                     <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                      {adminConfigForm.maintenance_mode 
+                      {adminConfigForm.maintenance_mode
                         ? 'Students and field engineers currently see a maintenance window notice. Only Super Admins have access.'
                         : 'EngiBot inference pipeline is open and serving all engineering disciplines without interruption.'}
                     </p>
@@ -4673,8 +4673,8 @@ function App() {
                           const costVal = m.id === 'groq'
                             ? (adminBillingData?.costs?.groq_120b_cost ?? 0)
                             : m.id === 'openrouter'
-                            ? (adminBillingData?.costs?.openrouter_cost ?? 0)
-                            : 0;
+                              ? (adminBillingData?.costs?.openrouter_cost ?? 0)
+                              : 0;
                           return (
                             <tr key={m.id}>
                               <td><strong>{m.name}</strong></td>
@@ -4837,8 +4837,8 @@ function App() {
                 <p className="mobile-qr-caption">
                   {user && mobileHandoffState.code
                     ? (mobileHandoffState.conversationId
-                        ? `Single-use 5-minute QR transfer includes Session #${mobileHandoffState.conversationId}.`
-                        : 'Single-use 5-minute QR logs your phone straight into your account.')
+                      ? `Single-use 5-minute QR transfer includes Session #${mobileHandoffState.conversationId}.`
+                      : 'Single-use 5-minute QR logs your phone straight into your account.')
                     : `Scheme: ${platformConfig?.mobile_scheme || 'engibot'}://open • Package: ${platformConfig?.android_package || 'com.engibot.app'}`}
                 </p>
               </div>
@@ -4979,8 +4979,8 @@ function App() {
                         const suggestedUser = cleanMail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '');
                         setAuthMode('register');
                         setRegStep('form');
-                        setRegFormData(prev => ({ 
-                          ...prev, 
+                        setRegFormData(prev => ({
+                          ...prev,
                           email: cleanMail,
                           username: prev.username || suggestedUser
                         }));
@@ -5009,7 +5009,7 @@ function App() {
               <p style={{ margin: '0 0 1rem', fontSize: '0.92rem', color: 'var(--text-secondary)' }}>
                 Sign in password-free with a one-time verification code sent directly to your mail ID.
               </p>
-              
+
               <div className="input-with-icon">
                 <Mail size={18} className="input-icon" />
                 <input
@@ -5043,7 +5043,7 @@ function App() {
               <div className="auth-badge-icon">
                 <ShieldCheck size={24} />
               </div>
-              
+
               <div className="otp-email-chip">
                 <Mail size={14} />
                 <span>{emailInput}</span>
@@ -5079,9 +5079,9 @@ function App() {
                 autoFocus
               />
 
-              <button 
-                type="submit" 
-                className="save-btn" 
+              <button
+                type="submit"
+                className="save-btn"
                 disabled={isVerifyingOtp || otpInput.length < 6}
               >
                 {isVerifyingOtp ? (
@@ -5115,22 +5115,22 @@ function App() {
             <form onSubmit={handlePasswordLogin} className="auth-form">
               <div className="input-with-icon">
                 <User size={18} className="input-icon" />
-                <input 
-                  name="username" 
-                  type="text" 
-                  placeholder="Username or Mail ID" 
-                  required 
-                  autoComplete="username" 
+                <input
+                  name="username"
+                  type="text"
+                  placeholder="Username or Mail ID"
+                  required
+                  autoComplete="username"
                 />
               </div>
               <div className="input-with-icon">
                 <Key size={18} className="input-icon" />
-                <input 
-                  name="password" 
-                  type="password" 
-                  placeholder="Password" 
-                  required 
-                  autoComplete="current-password" 
+                <input
+                  name="password"
+                  type="password"
+                  placeholder="Password"
+                  required
+                  autoComplete="current-password"
                 />
               </div>
               <div className="forgot-password-link-row">
@@ -5307,14 +5307,14 @@ function App() {
                 <label htmlFor="reg-fullName" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <User size={14} /> Full Name <span style={{ color: '#ef4444' }}>*</span>
                 </label>
-                <input 
+                <input
                   id="reg-fullName"
-                  name="fullName" 
-                  type="text" 
-                  placeholder="Enter your Full Name" 
+                  name="fullName"
+                  type="text"
+                  placeholder="Enter your Full Name"
                   value={regFormData.fullName}
                   onChange={(e) => setRegFormData(prev => ({ ...prev, fullName: e.target.value }))}
-                  required 
+                  required
                   autoFocus
                   autoComplete="name"
                 />
@@ -5324,14 +5324,14 @@ function App() {
                 <label htmlFor="reg-email" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <Mail size={14} /> Email Address <span style={{ color: '#ef4444' }}>*</span>
                 </label>
-                <input 
+                <input
                   id="reg-email"
-                  name="email" 
-                  type="email" 
-                  placeholder="name@example.com (for verification OTP)" 
+                  name="email"
+                  type="email"
+                  placeholder="name@example.com (for verification OTP)"
                   value={regFormData.email}
                   onChange={(e) => setRegFormData(prev => ({ ...prev, email: e.target.value }))}
-                  required 
+                  required
                   autoComplete="email"
                 />
               </div>
@@ -5340,13 +5340,13 @@ function App() {
                 <label htmlFor="dob" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <Calendar size={14} /> Date of Birth <span style={{ color: '#ef4444' }}>* (Must be 18+)</span>
                 </label>
-                <input 
-                  name="dob" 
-                  id="dob" 
-                  type="date" 
+                <input
+                  name="dob"
+                  id="dob"
+                  type="date"
                   value={regFormData.dob}
                   onChange={(e) => setRegFormData(prev => ({ ...prev, dob: e.target.value }))}
-                  required 
+                  required
                 />
               </div>
 
@@ -5354,14 +5354,14 @@ function App() {
                 <label htmlFor="reg-phone" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <Phone size={14} /> Phone Number <span style={{ color: '#ef4444' }}>*</span>
                 </label>
-                <input 
+                <input
                   id="reg-phone"
-                  name="phone" 
-                  type="tel" 
-                  placeholder="Phone Number" 
+                  name="phone"
+                  type="tel"
+                  placeholder="Phone Number"
                   value={regFormData.phone}
                   onChange={(e) => setRegFormData(prev => ({ ...prev, phone: e.target.value }))}
-                  required 
+                  required
                   autoComplete="tel"
                 />
               </div>
@@ -5370,14 +5370,14 @@ function App() {
                 <label htmlFor="reg-username" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <User size={14} /> Choose Username <span style={{ color: '#ef4444' }}>*</span>
                 </label>
-                <input 
+                <input
                   id="reg-username"
-                  name="username" 
-                  type="text" 
-                  placeholder="Choose unique username" 
+                  name="username"
+                  type="text"
+                  placeholder="Choose unique username"
                   value={regFormData.username}
                   onChange={(e) => setRegFormData(prev => ({ ...prev, username: e.target.value }))}
-                  required 
+                  required
                   autoComplete="username"
                 />
               </div>
@@ -5386,14 +5386,14 @@ function App() {
                 <label htmlFor="reg-password" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <Key size={14} /> Choose Password <span style={{ color: '#ef4444' }}>* (min 4 chars)</span>
                 </label>
-                <input 
+                <input
                   id="reg-password"
-                  name="password" 
-                  type="password" 
-                  placeholder="Choose a password (min 4 characters)" 
+                  name="password"
+                  type="password"
+                  placeholder="Choose a password (min 4 characters)"
                   value={regFormData.password}
                   onChange={(e) => setRegFormData(prev => ({ ...prev, password: e.target.value }))}
-                  required 
+                  required
                   autoComplete="new-password"
                 />
               </div>
@@ -5500,9 +5500,9 @@ function App() {
                 </div>
               )}
 
-              <button 
-                type="submit" 
-                className="save-btn" 
+              <button
+                type="submit"
+                className="save-btn"
                 disabled={isSendingRegOtp}
                 onClick={handleRegisterSendOtp}
               >
@@ -5568,9 +5568,9 @@ function App() {
                 autoFocus
               />
 
-              <button 
-                type="submit" 
-                className="save-btn" 
+              <button
+                type="submit"
+                className="save-btn"
                 disabled={isVerifyingRegOtp || regOtpInput.length < 6}
               >
                 {isVerifyingRegOtp ? (
@@ -5613,14 +5613,14 @@ function App() {
             {authMode === 'register' ? (
               <p>
                 Already have an account?{' '}
-                <button 
-                  className="text-btn" 
+                <button
+                  className="text-btn"
                   type="button"
-                  onClick={() => { 
-                    setAuthMode('otp'); 
+                  onClick={() => {
+                    setAuthMode('otp');
                     setOtpStep('enter-email');
                     setRegStep('form');
-                    setAuthAlert(null); 
+                    setAuthAlert(null);
                   }}
                 >
                   Login with Email OTP
@@ -5629,12 +5629,12 @@ function App() {
             ) : authMode === 'forgot' ? (
               <p>
                 Remember your password?{' '}
-                <button 
-                  className="text-btn" 
+                <button
+                  className="text-btn"
                   type="button"
-                  onClick={() => { 
-                    setAuthMode('login'); 
-                    setAuthAlert(null); 
+                  onClick={() => {
+                    setAuthMode('login');
+                    setAuthAlert(null);
                   }}
                 >
                   Sign In
@@ -5643,13 +5643,13 @@ function App() {
             ) : (
               <p>
                 Don't have an account?{' '}
-                <button 
-                  className="text-btn" 
+                <button
+                  className="text-btn"
                   type="button"
-                  onClick={() => { 
-                    setAuthMode('register'); 
+                  onClick={() => {
+                    setAuthMode('register');
                     setRegStep('form');
-                    setAuthAlert(null); 
+                    setAuthAlert(null);
                   }}
                 >
                   Create one now
@@ -5725,8 +5725,8 @@ function App() {
                   </div>
 
                   {isEditing ? (
-                    <form 
-                      className="history-edit-form" 
+                    <form
+                      className="history-edit-form"
                       onSubmit={(e) => handleRenameConversation(conv.id, e)}
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -5789,7 +5789,7 @@ function App() {
         </div>
 
         <div className="user-profile">
-          <div 
+          <div
             className="user-info"
             onClick={() => {
               if (user?.email === 'soubhaxainnovations@gmail.com') {
@@ -5813,7 +5813,7 @@ function App() {
               <span style={{ fontWeight: 600, fontSize: '0.9rem', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
                 {user.name || user.username}
               </span>
-              <div 
+              <div
                 className="user-profile-branch-badge locked"
                 title={`Engineering Branch: ${activeDiscipline.name} (Permanent)`}
               >
@@ -5830,7 +5830,7 @@ function App() {
       </aside>
 
       {/* Main Chat Area */}
-      <main 
+      <main
         className={`chat-area ${isDragOver ? 'drag-over' : ''}`}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -5852,8 +5852,8 @@ function App() {
                   `${activeDiscipline.name} Expert`
                 )}
               </h2>
-              <div 
-                className="header-branch-pill locked" 
+              <div
+                className="header-branch-pill locked"
                 title={`Engineering Branch: ${activeDiscipline.name} (Permanently locked to your account)`}
               >
                 {(() => {
@@ -5874,7 +5874,7 @@ function App() {
           </div>
           <div className="header-actions">
             {/* Operating Mode Indicator (Permanent) */}
-            <div 
+            <div
               className={`mode-toggle-btn locked ${activeMode}`}
               title={`Operating Mode: ${activeMode === 'learn' ? 'Learn Mode' : 'Work Mode'} (Permanently locked to your account)`}
             >
@@ -5884,9 +5884,9 @@ function App() {
             </div>
 
             {/* Branch Calculators */}
-            <button 
-              type="button" 
-              className="header-tool-btn" 
+            <button
+              type="button"
+              className="header-tool-btn"
               onClick={() => {
                 if (['civil', 'eee', 'ece', 'cse', 'mech'].includes(activeDiscipline.id)) {
                   setCalcTab(activeDiscipline.id);
@@ -5903,9 +5903,9 @@ function App() {
 
             {/* Exam Prep Mode (Student / Learn Mode only) */}
             {!isWorkMode && (
-              <button 
-                type="button" 
-                className="header-tool-btn" 
+              <button
+                type="button"
+                className="header-tool-btn"
                 onClick={() => setShowExamModal(true)}
                 title="Exam Mode: University PYQs, Quizzes & Formula Flashcards"
               >
@@ -5915,9 +5915,9 @@ function App() {
             )}
 
             {/* Audit Logs */}
-            <button 
-              type="button" 
-              className="header-tool-btn" 
+            <button
+              type="button"
+              className="header-tool-btn"
               onClick={() => {
                 fetchCalculationLogs();
                 setShowLogsModal(true);
@@ -5966,10 +5966,10 @@ function App() {
                     <div className="attachment-display">
                       {msg.attachment_type === 'image' && (
                         <div className="image-attachment-wrapper">
-                          <img 
-                            src={resolveAttachmentUrl(msg.attachment_url)} 
-                            alt={msg.file_name || 'Attached image'} 
-                            className="chat-image-preview" 
+                          <img
+                            src={resolveAttachmentUrl(msg.attachment_url)}
+                            alt={msg.file_name || 'Attached image'}
+                            className="chat-image-preview"
                             onClick={() => window.open(resolveAttachmentUrl(msg.attachment_url), '_blank')}
                             title="Click to view full image in new tab"
                           />
@@ -5983,9 +5983,9 @@ function App() {
 
                       {msg.attachment_type === 'video' && (
                         <div className="video-attachment-wrapper">
-                          <video 
-                            controls 
-                            src={resolveAttachmentUrl(msg.attachment_url)} 
+                          <video
+                            controls
+                            src={resolveAttachmentUrl(msg.attachment_url)}
                             className="chat-video-player"
                             preload="metadata"
                           >
@@ -6000,11 +6000,11 @@ function App() {
                       )}
 
                       {msg.attachment_type === 'file' && (
-                        <a 
-                          href={resolveAttachmentUrl(msg.attachment_url)} 
-                          download={msg.file_name || 'attachment'} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
+                        <a
+                          href={resolveAttachmentUrl(msg.attachment_url)}
+                          download={msg.file_name || 'attachment'}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="file-attachment-card"
                           title={`Download ${msg.file_name || 'file'}`}
                         >
@@ -6094,7 +6094,7 @@ function App() {
               </div>
             ))
           )}
-          
+
           {isLoading && !messages.some(m => m.isStreaming) && (
             <div className="message ai">
               <div className="avatar">
@@ -6152,10 +6152,10 @@ function App() {
 
           <div className="composer-box">
             {/* Hidden file input */}
-            <input 
-              type="file" 
-              ref={fileInputRef} 
-              onChange={handleFileSelect} 
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileSelect}
               style={{ display: 'none' }}
               accept={fileAcceptType}
             />
@@ -6164,10 +6164,10 @@ function App() {
             <textarea
               className="chat-input"
               placeholder={
-                isListening 
-                  ? 'Listening to your voice...' 
-                  : selectedFile 
-                    ? `Ask about ${selectedFile.name} (or click Send)...` 
+                isListening
+                  ? 'Listening to your voice...'
+                  : selectedFile
+                    ? `Ask about ${selectedFile.name} (or click Send)...`
                     : `Ask ${activeDiscipline.name} Expert anything, or attach files below...`
               }
               value={input}
@@ -6324,9 +6324,9 @@ function App() {
                     <span>Stop</span>
                   </button>
                 ) : (
-                  <button 
+                  <button
                     type="button"
-                    className="toolbar-send-btn" 
+                    className="toolbar-send-btn"
                     onClick={handleSendMessage}
                     disabled={(!input.trim() && !selectedFile) || isUploading}
                     title="Send message"
@@ -6694,11 +6694,11 @@ function App() {
 
             <div className="calc-field" style={{ marginBottom: '1rem' }}>
               <label>Topic / Subject / Unit Module</label>
-              <input 
-                type="text" 
-                value={examTopic} 
-                onChange={(e) => setExamTopic(e.target.value)} 
-                placeholder={`e.g. ${activeDiscipline.name} Module 1, or specific topic like Shear Stress`} 
+              <input
+                type="text"
+                value={examTopic}
+                onChange={(e) => setExamTopic(e.target.value)}
+                placeholder={`e.g. ${activeDiscipline.name} Module 1, or specific topic like Shear Stress`}
               />
             </div>
 
@@ -6710,8 +6710,8 @@ function App() {
               <div className="exam-result-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.4rem' }}>
                   <strong>{activeDiscipline.name} • {examTab.toUpperCase()} Output</strong>
-                  <button 
-                    type="button" 
+                  <button
+                    type="button"
                     className="speak-action-btn"
                     onClick={() => {
                       setInput(`[EXAM PREP: ${examTab.toUpperCase()}]\n${examResult}`);
@@ -6836,7 +6836,7 @@ function App() {
               <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, marginBottom: '4px', color: 'var(--text-primary)' }}>
                 Visual Prompt <span style={{ color: '#ef4444' }}>*</span>
               </label>
-              <textarea 
+              <textarea
                 className="image-prompt-textarea"
                 placeholder="e.g. Cutaway diagram of a gas turbine combustor with airflow streamlines, or Circuit diagram of 555 timer astable multivibrator..."
                 value={imagePrompt}
@@ -6890,8 +6890,8 @@ function App() {
                   { id: 'flowchart', title: 'Flowchart / Block', desc: 'Clean system architecture diagram' },
                   { id: 'concept', title: 'Concept Art', desc: 'Futuristic high-tech engineering concept' },
                 ].map(s => (
-                  <div 
-                    key={s.id} 
+                  <div
+                    key={s.id}
                     className={`image-style-card ${imageStyle === s.id ? 'active' : ''}`}
                     onClick={() => setImageStyle(s.id)}
                   >
@@ -6902,24 +6902,55 @@ function App() {
               </div>
             </div>
 
-            {/* Aspect Ratio Selection */}
-            <div style={{ marginTop: '0.85rem', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)' }}>Aspect Ratio:</span>
-              <div style={{ display: 'flex', gap: '6px' }}>
-                {[
-                  { id: 'square', label: '1:1 Square' },
-                  { id: 'landscape', label: '16:9 Landscape' },
-                  { id: 'portrait', label: '9:16 Portrait' },
-                ].map(ar => (
-                  <button 
-                    key={ar.id}
-                    type="button"
-                    className={`aspect-pill ${imageAspectRatio === ar.id ? 'active' : ''}`}
-                    onClick={() => setImageAspectRatio(ar.id)}
-                  >
-                    {ar.label}
-                  </button>
-                ))}
+            {/* Aspect Ratio & Output Size Selection */}
+            <div style={{ marginTop: '0.85rem', textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)' }}>Aspect Ratio:</span>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {[
+                    { id: 'square', label: '1:1 Square' },
+                    { id: 'landscape', label: '16:9 Landscape' },
+                    { id: 'portrait', label: '9:16 Portrait' },
+                    { id: 'cad', label: 'CAD Sheet' },
+                  ].map(ar => (
+                    <button 
+                      key={ar.id}
+                      type="button"
+                      className={`aspect-pill ${imageAspectRatio === ar.id ? 'active' : ''}`}
+                      onClick={() => setImageAspectRatio(ar.id)}
+                    >
+                      {ar.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-primary)' }}>Image Size:</span>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {[
+                    { id: 'standard', label: 'Standard' },
+                    { id: 'hd', label: 'HD' },
+                    { id: 'uhd', label: 'Full HD' },
+                  ].map(sz => (
+                    <button
+                      key={sz.id}
+                      type="button"
+                      className={`aspect-pill ${imageSizePreset === sz.id ? 'active' : ''}`}
+                      onClick={() => setImageSizePreset(sz.id)}
+                    >
+                      {sz.label}
+                    </button>
+                  ))}
+                  {(() => {
+                    const [pw, ph] = IMAGE_SIZE_PRESETS[imageAspectRatio]?.[imageSizePreset] || [1408, 792];
+                    return (
+                      <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#2563eb', background: '#eff6ff', border: '1px solid #bfdbfe', padding: '3px 9px', borderRadius: 20 }}>
+                        {pw} × {ph} px
+                      </span>
+                    );
+                  })()}
+                </div>
               </div>
             </div>
 
@@ -6933,16 +6964,16 @@ function App() {
 
             {/* Action Buttons */}
             <div className="image-modal-footer">
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className="image-modal-cancel-btn"
                 onClick={() => setShowImageModal(false)}
                 disabled={isGeneratingImage}
               >
                 Cancel
               </button>
-              <button 
-                type="button" 
+              <button
+                type="button"
                 className="image-modal-generate-btn"
                 onClick={() => handleGenerateImage()}
                 disabled={isGeneratingImage || !imagePrompt.trim()}
@@ -6986,15 +7017,17 @@ function App() {
                       )}
                     </div>
                     <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '4px', display: 'block' }}>
+                      {generatedImageResult.width && generatedImageResult.height ? `${generatedImageResult.width} × ${generatedImageResult.height} px` : ''}
+                      {generatedImageResult.width && generatedImageResult.file_size ? ' • ' : ''}
                       {generatedImageResult.file_size ? formatFileSize(generatedImageResult.file_size) : ''}
                     </span>
                   </div>
 
                   <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    <a 
-                      href={resolveAttachmentUrl(generatedImageResult.image_url)} 
-                      download={generatedImageResult.file_name || 'engineering-diagram.png'} 
-                      target="_blank" 
+                    <a
+                      href={resolveAttachmentUrl(generatedImageResult.image_url)}
+                      download={generatedImageResult.file_name || 'engineering-diagram.png'}
+                      target="_blank"
                       rel="noopener noreferrer"
                       className="image-chip-btn"
                       style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'none', background: '#3b82f6', color: '#ffffff', borderColor: '#3b82f6' }}
@@ -7002,10 +7035,10 @@ function App() {
                       <Download size={12} /> Download PNG
                     </a>
                     {generatedImageResult.svg_url && (
-                      <a 
-                        href={resolveAttachmentUrl(generatedImageResult.svg_url)} 
-                        download={generatedImageResult.file_name?.replace('.png', '.svg') || 'engineering-diagram.svg'} 
-                        target="_blank" 
+                      <a
+                        href={resolveAttachmentUrl(generatedImageResult.svg_url)}
+                        download={generatedImageResult.file_name?.replace('.png', '.svg') || 'engineering-diagram.svg'}
+                        target="_blank"
                         rel="noopener noreferrer"
                         className="image-chip-btn"
                         style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'none', background: '#0284c7', color: '#ffffff', borderColor: '#0284c7' }}
@@ -7013,8 +7046,8 @@ function App() {
                         <Download size={12} /> Vector SVG
                       </a>
                     )}
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       className="image-chip-btn"
                       onClick={handleSendImageToChat}
                       style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: '#10b981', color: '#ffffff', borderColor: '#10b981' }}
@@ -7025,22 +7058,22 @@ function App() {
                 </div>
 
                 {/* Visual Preview */}
-                <div 
+                <div
                   className="generated-image-preview-wrap"
                   onClick={() => window.open(resolveAttachmentUrl(generatedImageResult.image_url), '_blank')}
                   title="Click to view full-resolution image"
                 >
-                  <img 
-                    src={resolveAttachmentUrl(generatedImageResult.image_url)} 
-                    alt={generatedImageResult.prompt || "Generated Diagram"} 
-                    className="generated-image-preview" 
+                  <img
+                    src={resolveAttachmentUrl(generatedImageResult.image_url)}
+                    alt={generatedImageResult.prompt || "Generated Diagram"}
+                    className="generated-image-preview"
                   />
                 </div>
 
                 {/* Researched Specifications Dossier */}
                 {generatedImageResult.research_dossier && (
                   <div style={{ marginTop: '12px', textAlign: 'left', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 10, padding: '10px 14px' }}>
-                    <div 
+                    <div
                       onClick={() => setShowResearchDossier(!showResearchDossier)}
                       style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', userSelect: 'none' }}
                     >
@@ -7062,7 +7095,7 @@ function App() {
                               {generatedImageResult.research_dossier.components.map((c, i) => (
                                 <div key={i} style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 6, padding: '6px 8px', fontSize: '0.74rem' }}>
                                   <div style={{ fontWeight: 600, color: '#0f172a' }}>
-                                    <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '1px 5px', borderRadius: 4, marginRight: '4px', fontSize: '0.68rem' }}>{c.symbol || `P${i+1}`}</span>
+                                    <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '1px 5px', borderRadius: 4, marginRight: '4px', fontSize: '0.68rem' }}>{c.symbol || `P${i + 1}`}</span>
                                     {c.name}
                                   </div>
                                   <div style={{ color: '#64748b', marginTop: '2px', fontSize: '0.7rem' }}>{c.spec}</div>
@@ -7079,7 +7112,7 @@ function App() {
                             <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', marginTop: '4px', paddingBottom: '4px' }}>
                               {generatedImageResult.research_dossier.stages.map((st, i) => (
                                 <div key={i} style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 6, padding: '6px 8px', minWidth: '130px', flex: 1, fontSize: '0.72rem' }}>
-                                  <strong style={{ color: '#166534', display: 'block' }}>Stage {i+1}: {st.name}</strong>
+                                  <strong style={{ color: '#166534', display: 'block' }}>Stage {i + 1}: {st.name}</strong>
                                   <span style={{ color: '#15803d', fontSize: '0.68rem' }}>{st.desc}</span>
                                 </div>
                               ))}

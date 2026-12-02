@@ -2953,10 +2953,23 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
             flags=re.IGNORECASE
         ).strip() or raw_msg
 
+        req_w, req_h = 1400, 900
+        dim_match = re.search(r"\b(\d{3,4})\s*[xX×]\s*(\d{3,4})\b", raw_msg)
+        if dim_match:
+            req_w, req_h = int(dim_match.group(1)), int(dim_match.group(2))
+        elif re.search(r"\b(portrait|9:16|vertical|tall)\b", raw_msg, re.IGNORECASE):
+            req_w, req_h = 792, 1408
+        elif re.search(r"\b(square|1:1)\b", raw_msg, re.IGNORECASE):
+            req_w, req_h = 1080, 1080
+        elif re.search(r"\b(landscape|16:9|widescreen)\b", raw_msg, re.IGNORECASE):
+            req_w, req_h = 1408, 792
+
         img_res = generate_image_file(
             prompt=clean_img_prompt,
             style="schematic",
             discipline=request.discipline or "general",
+            width=req_w,
+            height=req_h,
             preferred_model=request.model_provider
         )
         if img_res.get("success"):

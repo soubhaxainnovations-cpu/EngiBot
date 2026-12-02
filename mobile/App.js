@@ -46,6 +46,36 @@ const TOP_INSET =
       ? (RNStatusBar.currentHeight || 28) + 6
       : 8;
 
+function AutoSizedChatImage({ uri, initialWidth, initialHeight, style }) {
+  const hasExplicit = Boolean(initialWidth && initialHeight && initialHeight > 0);
+  const [fetchedRatio, setFetchedRatio] = useState(1400 / 900);
+
+  useEffect(() => {
+    if (hasExplicit || !uri) return;
+    let active = true;
+    Image.getSize(
+      uri,
+      (w, h) => {
+        if (active && w > 0 && h > 0) setFetchedRatio(w / h);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [uri, hasExplicit]);
+
+  const ratio = hasExplicit ? initialWidth / initialHeight : fetchedRatio;
+
+  return (
+    <Image
+      source={{ uri }}
+      style={[style, { aspectRatio: Math.max(0.45, Math.min(2.2, ratio)) }]}
+      resizeMode="contain"
+    />
+  );
+}
+
 export default function App() {
   const apiUrl = DEFAULT_API_URL;
   const [user, setUser] = useState(null);
@@ -1345,7 +1375,12 @@ export default function App() {
                       style={{ width: '100%' }}
                       onPress={() => setPreviewImage({ uri: fileUri, fileName: item.file_name })}
                     >
-                      <Image source={{ uri: fileUri }} style={styles.aiImage} resizeMode="contain" />
+                      <AutoSizedChatImage
+                        uri={fileUri}
+                        initialWidth={item.attachment_width}
+                        initialHeight={item.attachment_height}
+                        style={styles.aiImage}
+                      />
                     </TouchableOpacity>
                   )}
 
@@ -1699,7 +1734,7 @@ const styles = StyleSheet.create({
   aiAvatar: { width: 24, height: 24, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   aiSender: { fontSize: 12, fontWeight: '600' },
   aiMsgText: { fontSize: 15, lineHeight: 23 },
-  aiImage: { width: '100%', height: 220, borderRadius: 12, marginVertical: 8 },
+  aiImage: { width: '100%', maxHeight: 460, borderRadius: 12, marginVertical: 8, backgroundColor: '#070d1e' },
   aiActionRow: { flexDirection: 'row', alignItems: 'center', gap: 16, marginTop: 10 },
   aiActionBtn: { padding: 4 },
   retryChip: {
