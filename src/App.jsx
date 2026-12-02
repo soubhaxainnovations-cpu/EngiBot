@@ -259,13 +259,6 @@ function App() {
   const recognitionRef = useRef(null)
   const [isListening, setIsListening] = useState(false)
   const [speakingIndex, setSpeakingIndex] = useState(null)
-  const [autoSpeak, setAutoSpeak] = useState(() => {
-    try {
-      return localStorage.getItem('engibot_autospeak') === 'true'
-    } catch {
-      return false
-    }
-  })
 
   // Auth state
   const [authMode, setAuthMode] = useState('otp') // 'otp' | 'login' | 'register' | 'forgot'
@@ -1696,16 +1689,6 @@ function App() {
   };
 
   // Voice Interaction Handlers
-  const toggleAutoSpeak = () => {
-    setAutoSpeak(prev => {
-      const next = !prev;
-      try {
-        localStorage.setItem('engibot_autospeak', String(next));
-      } catch {}
-      return next;
-    });
-  };
-
   const toggleListening = () => {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -2601,31 +2584,23 @@ function App() {
     })
 
     const finalizeStreamMessage = (finalData, finalContent) => {
-      let finalizedIdx = -1
-      setMessages(prev => {
-        const updated = prev.map((m, idx) => {
-          if (m.clientKey === streamKey) {
-            finalizedIdx = idx
-            return {
-              ...m,
-              id: finalData?.message_id ?? m.id,
-              content: finalContent,
-              model_used: finalData?.model_used || m.model_used,
-              feedback: 0,
-              isStreaming: false,
-              attachment_url: finalData?.attachment_url ?? metaAttachment?.attachment_url ?? m.attachment_url,
-              attachment_type: finalData?.attachment_type ?? metaAttachment?.attachment_type ?? m.attachment_type,
-              file_name: finalData?.file_name ?? metaAttachment?.file_name ?? m.file_name,
-              file_size: finalData?.file_size ?? metaAttachment?.file_size ?? m.file_size,
-            }
+      setMessages(prev => prev.map((m) => {
+        if (m.clientKey === streamKey) {
+          return {
+            ...m,
+            id: finalData?.message_id ?? m.id,
+            content: finalContent,
+            model_used: finalData?.model_used || m.model_used,
+            feedback: 0,
+            isStreaming: false,
+            attachment_url: finalData?.attachment_url ?? metaAttachment?.attachment_url ?? m.attachment_url,
+            attachment_type: finalData?.attachment_type ?? metaAttachment?.attachment_type ?? m.attachment_type,
+            file_name: finalData?.file_name ?? metaAttachment?.file_name ?? m.file_name,
+            file_size: finalData?.file_size ?? metaAttachment?.file_size ?? m.file_size,
           }
-          return m
-        })
-        if (autoSpeak && finalContent && finalizedIdx >= 0) {
-          setTimeout(() => speakMessage(finalContent, finalizedIdx), 200)
         }
-        return updated
-      })
+        return m
+      }))
       setIsServerOffline(false)
       if (!currentConversationId && finalData?.conversation_id) {
         setCurrentConversationId(finalData.conversation_id)
@@ -5952,106 +5927,6 @@ function App() {
               <FileCheck size={14} />
               <span>Logs</span>
             </button>
-
-            {/* AI Image & Diagram Studio */}
-            <button 
-              type="button" 
-              className="header-tool-btn" 
-              onClick={() => setShowImageModal(true)}
-              title="AI Engineering Image & Diagram Generator"
-            >
-              <Sparkles size={14} />
-              <span>AI Diagram</span>
-            </button>
-
-            {/* Voice Auto-Speak Toggle */}
-            <button 
-              type="button" 
-              className={`header-tool-btn ${autoSpeak ? 'active' : ''}`}
-              onClick={toggleAutoSpeak}
-              title={autoSpeak ? "Auto-speak answers: ON (click to disable)" : "Auto-speak answers: OFF (click to enable)"}
-            >
-              {autoSpeak ? <Volume2 size={14} /> : <VolumeX size={14} />}
-              <span>Voice: {autoSpeak ? 'On' : 'Off'}</span>
-            </button>
-
-            {/* Cross-Device Web <-> Mobile Handoff */}
-            <button
-              type="button"
-              className="header-tool-btn mobile-link-btn"
-              onClick={openMobileHandoffModal}
-              title="Open or sync current session in EngiBot Mobile App"
-            >
-              <Smartphone size={14} />
-              <span>Mobile App</span>
-            </button>
-
-            {/* New Chat Button */}
-            <button 
-              type="button" 
-              className="header-new-btn" 
-              onClick={() => handleNewChat()}
-              title="Start a new chat"
-            >
-              <Plus size={14} />
-              <span>New</span>
-            </button>
-
-            {/* Claude-Style Interactive Model Selector */}
-            <div className="model-selector-container" ref={modelDropdownRef}>
-              <button 
-                type="button" 
-                className={`model-selector-btn ${isModelDropdownOpen ? 'open' : ''}`}
-                onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
-                title="Select active AI model"
-              >
-                <span className="model-btn-icon" style={{ color: currentModelConfig.color }}>
-                  <CurrentModelIcon size={14} />
-                </span>
-                <span className="model-btn-name">{currentModelConfig.shortName}</span>
-                <ChevronDown size={13} className={`chevron-icon ${isModelDropdownOpen ? 'rotate' : ''}`} />
-              </button>
-
-              {isModelDropdownOpen && (
-                <div className="model-dropdown-menu glass-panel">
-                  <div className="model-dropdown-header">
-                    <span>Select AI Model</span>
-                    <span className="model-count-tag">{MODEL_OPTIONS.length} Models Active</span>
-                  </div>
-
-                  <div className="model-options-list">
-                    {MODEL_OPTIONS.map((opt) => {
-                      const Icon = opt.icon;
-                      const isSelected = selectedModel === opt.id;
-                      return (
-                        <div
-                          key={opt.id}
-                          className={`model-option-card ${isSelected ? 'selected' : ''}`}
-                          onClick={() => handleSelectModel(opt.id)}
-                        >
-                          <div className="model-option-top">
-                            <div className="model-option-title-group">
-                              <span className="model-icon-bubble" style={{ background: `${opt.color}1a`, color: opt.color }}>
-                                <Icon size={15} />
-                              </span>
-                              <div>
-                                <div className="model-option-name">{opt.name}</div>
-                                <div className="model-option-sub">{opt.subtitle}</div>
-                              </div>
-                            </div>
-                            <div className="model-option-badge-wrap">
-                              <span className={`model-pill-badge ${opt.badgeClass}`}>{opt.badge}</span>
-                              {isSelected && <Check size={16} className="model-check-icon" />}
-                            </div>
-                          </div>
-                          <p className="model-option-desc">{opt.description}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
         </header>
 
@@ -6374,16 +6249,58 @@ function App() {
 
               <div className="toolbar-right">
                 {/* Claude-Style Chatbox Model Switcher Pill */}
-                <button
-                  type="button"
-                  className="chatbox-model-pill"
-                  onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
-                  title={`Active AI Model: ${currentModelConfig.name} (${currentModelConfig.subtitle}). Click to change model.`}
-                >
-                  <CurrentModelIcon size={13} style={{ color: currentModelConfig.color }} />
-                  <span>{currentModelConfig.shortName}</span>
-                  <ChevronDown size={11} className={isModelDropdownOpen ? 'rotate' : ''} />
-                </button>
+                <div className="model-selector-container chatbox-model-selector" ref={modelDropdownRef}>
+                  <button
+                    type="button"
+                    className="chatbox-model-pill"
+                    onClick={() => setIsModelDropdownOpen(!isModelDropdownOpen)}
+                    title={`Active AI Model: ${currentModelConfig.name} (${currentModelConfig.subtitle}). Click to change model.`}
+                  >
+                    <CurrentModelIcon size={13} style={{ color: currentModelConfig.color }} />
+                    <span>{currentModelConfig.shortName}</span>
+                    <ChevronDown size={11} className={isModelDropdownOpen ? 'rotate' : ''} />
+                  </button>
+
+                  {isModelDropdownOpen && (
+                    <div className="model-dropdown-menu glass-panel">
+                      <div className="model-dropdown-header">
+                        <span>Select AI Model</span>
+                        <span className="model-count-tag">{MODEL_OPTIONS.length} Models Active</span>
+                      </div>
+
+                      <div className="model-options-list">
+                        {MODEL_OPTIONS.map((opt) => {
+                          const Icon = opt.icon;
+                          const isSelected = selectedModel === opt.id;
+                          return (
+                            <div
+                              key={opt.id}
+                              className={`model-option-card ${isSelected ? 'selected' : ''}`}
+                              onClick={() => handleSelectModel(opt.id)}
+                            >
+                              <div className="model-option-top">
+                                <div className="model-option-title-group">
+                                  <span className="model-icon-bubble" style={{ background: `${opt.color}1a`, color: opt.color }}>
+                                    <Icon size={15} />
+                                  </span>
+                                  <div>
+                                    <div className="model-option-name">{opt.name}</div>
+                                    <div className="model-option-sub">{opt.subtitle}</div>
+                                  </div>
+                                </div>
+                                <div className="model-option-badge-wrap">
+                                  <span className={`model-pill-badge ${opt.badgeClass}`}>{opt.badge}</span>
+                                  {isSelected && <Check size={16} className="model-check-icon" />}
+                                </div>
+                              </div>
+                              <p className="model-option-desc">{opt.description}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 <button
                   type="button"
