@@ -36,9 +36,18 @@ python backend/training/train_engibot.py \
   --base-model Qwen/Qwen2.5-3B-Instruct \
   --epochs 3 \
   --export-gguf
+
+# Or train a Google Gemma Edge Gallery core model and export BOTH GGUF + .litertlm:
+python backend/training/train_engibot.py \
+  --edge-preset \
+  --epochs 3 \
+  --export-gguf \
+  --export-litert
 ```
 
-This writes `backend/models/custom-model.gguf`.
+This writes `backend/models/custom-model.gguf` (for Ollama) and `backend/models/litert/*.litertlm` (for Google AI Edge Gallery on Android/iOS).
+
+> **Note:** On Colab / Linux CUDA, install `pip install litert-torch` when using `--export-litert`. For larger edge devices (6–8 GB RAM), you can pass `--base-model google/gemma-4-E2B-it --export-litert`.
 
 ## 3. Import into Ollama
 1. Install Ollama from https://ollama.com/download and start `ollama serve`.

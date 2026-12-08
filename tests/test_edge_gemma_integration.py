@@ -1,0 +1,185 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("DISABLE_SQLALCHEMY_CEXT", "1")
+os.environ.setdefault("DATABASE_URL", "postgresql://testuser:testpass@127.0.0.1:5432/engibot_test")
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+BACKEND_DIR = ROOT_DIR / "backend"
+TRAINING_DIR = BACKEND_DIR / "training"
+for p in (str(BACKEND_DIR), str(TRAINING_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import ai_router
+import train_engibot
+
+
+def _mock_json_response(content_text: str):
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {
+        "choices": [{"message": {"content": content_text}}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+    }
+    return resp
+
+
+class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
+    def test_provider_labels(self):
+        self.assertEqual(ai_router._format_provider_label("gemini", "gemma-3-27b-it"), "Google Gemma Edge (gemma-3-27b-it)")
+        self.assertEqual(ai_router._format_provider_label("gemini", "gemma-4-E2B-it"), "Google Gemma 4 Edge (gemma-4-E2B-it)")
+        self.assertEqual(ai_router._format_provider_label("openrouter", "google/gemma-4-31b-it:free"), "Gemma 4 31B (Edge Core)")
+        self.assertEqual(ai_router._format_provider_label("openrouter", "google/gemma-4-26b-a4b-it:free"), "Gemma 4 26B (Edge Core)")
+        self.assertEqual(ai_router._format_provider_label("openrouter", "google/gemma-3-27b-it:free"), "Gemma 3 27B (Edge Core)")
+
+    def test_gemma_routes_via_google_ai_studio_when_gemini_key_present(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, headers, json))
+            return _mock_json_response("Direct Gemma answer")
+
+        env_patch = {
+            "GEMINI_API_KEY": "AIzaServerGeminiKey",
+            "GOOGLE_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-fallback",
+            "GEMMA_MODEL": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                events = list(
+                    ai_router.iter_ai_response(
+                        "System prompt",
+                        [],
+                        "Explain Bernoulli equation",
+                        preferred_provider="gemma",
+                        stream=False,
+                    )
+                )
+
+        self.assertEqual(len(calls), 1)
+        url, headers, payload = calls[0]
+        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer AIzaServerGeminiKey")
+        self.assertEqual(payload["model"], "gemma-3-27b-it")
+        self.assertEqual(events[-1][0], "done")
+        self.assertEqual(events[-1][1], "Direct Gemma answer")
+        self.assertEqual(events[-1][2], "Google Gemma Edge (gemma-3-27b-it)")
+
+    def test_gemma_routes_via_openrouter_when_only_openrouter_key_present(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, headers, json))
+            return _mock_json_response("OpenRouter Gemma 4 answer")
+
+        env_patch = {
+            "GEMINI_API_KEY": "",
+            "GOOGLE_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "GEMMA_MODEL": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                events = list(
+                    ai_router.iter_ai_response(
+                        "System prompt",
+                        [],
+                        "Derive Euler buckling load",
+                        preferred_provider="gemma",
+                        stream=False,
+                    )
+                )
+
+        self.assertEqual(len(calls), 1)
+        url, headers, payload = calls[0]
+        self.assertEqual(url, "https://openrouter.ai/api/v1/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer sk-or-test-key")
+        self.assertEqual(payload["model"], "google/gemma-4-31b-it:free")
+        self.assertEqual(events[-1][2], "Gemma 4 31B (Edge Core)")
+
+    def test_gemma_routes_via_custom_google_key(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, headers, json))
+            return _mock_json_response("User AIza Gemma answer")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                events = list(
+                    ai_router.iter_ai_response(
+                        "System prompt",
+                        [],
+                        "Ohm's law check",
+                        preferred_provider="gemma",
+                        custom_api_key="AIzaCustomKey999",
+                        stream=False,
+                    )
+                )
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        self.assertEqual(calls[0][1]["Authorization"], "Bearer AIzaCustomKey999")
+        self.assertEqual(events[-1][0], "done")
+
+    def test_model_status_and_admin_config_include_gemma(self):
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-dummy", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
+            status = ai_router.build_gemma_status()
+        self.assertTrue(status["configured"])
+        self.assertFalse(status["direct_google_key"])
+        self.assertEqual(status["edge_formats"], [".litertlm", ".gguf"])
+
+        model_ids = [m["id"] for m in ai_router.ADMIN_CONFIG_MODELS]
+        self.assertIn("gemma", model_ids)
+
+    def test_web_and_mobile_configs_include_gemma(self):
+        web_app = (ROOT_DIR / "src" / "App.jsx").read_text(encoding="utf-8")
+        mobile_cfg = (ROOT_DIR / "mobile" / "src" / "constants" / "config.js").read_text(encoding="utf-8")
+        self.assertIn("id: 'gemma'", web_app)
+        self.assertIn("badgeClass: 'badge-gemma'", web_app)
+        self.assertIn("id: 'gemma'", mobile_cfg)
+
+    def test_training_edge_preset_and_litert_export_helpers(self):
+        self.assertEqual(
+            train_engibot.resolve_base_model(train_engibot.DEFAULT_BASE_MODEL, edge_preset=True),
+            "google/gemma-3-1b-it",
+        )
+        self.assertEqual(
+            train_engibot.resolve_base_model("google/gemma-4-E2B-it", edge_preset=True),
+            "google/gemma-4-E2B-it",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            merged_dir = tmp_path / "merged"
+            litert_dir = tmp_path / "litert"
+            cmd = train_engibot.build_litert_export_command(merged_dir, litert_dir)
+            self.assertEqual(cmd[:2], ["litert-torch", "export_hf"])
+            self.assertIn(f"--model={merged_dir}", cmd)
+            self.assertIn(f"--output_dir={litert_dir}", cmd)
+            self.assertIn("--quantization_recipe=dynamic_wi4_afp32", cmd)
+            self.assertIn("--externalize_embedder", cmd)
+
+            with patch.object(train_engibot.shutil, "which", return_value=None):
+                self.assertIsNone(train_engibot.export_litert_edge_bundle(merged_dir, litert_dir))
+
+            bundle_file = litert_dir / "engibot-edge.litertlm"
+            def fake_run(run_cmd, check=False):
+                bundle_file.write_bytes(b"litert-dummy")
+                return MagicMock(returncode=0)
+
+            with patch.object(train_engibot.shutil, "which", return_value="/usr/local/bin/litert-torch"):
+                with patch.object(train_engibot.subprocess, "run", side_effect=fake_run) as mock_run:
+                    out = train_engibot.export_litert_edge_bundle(merged_dir, litert_dir)
+            self.assertEqual(out, bundle_file)
+            mock_run.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

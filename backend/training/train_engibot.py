@@ -1,25 +1,133 @@
 """
-EngiBot QLoRA Fine-Tuning & GGUF Export Pipeline
-Fine-tunes an open-weights instruction model (default: Qwen/Qwen2.5-3B-Instruct or
-Qwen/Qwen2.5-7B-Instruct) on backend/training/data/engibot_train.jsonl so it adopts
-EngiBot's ChatGPT-style engineering structure, KaTeX math, tables, and SI units,
-then optionally exports a Q4_K_M .gguf file directly to backend/models/custom-model.gguf
-for Ollama (`ollama create engibot-model -f backend/models/Modelfile`).
+EngiBot QLoRA Fine-Tuning & Dual Edge Export Pipeline (GGUF + LiteRT-LM)
+Fine-tunes an open-weights instruction model (Qwen2.5-3B-Instruct for Ollama desktop/server
+or Google Gemma Edge Core via --edge-preset) on backend/training/data/engibot_train.jsonl so it
+adopts EngiBot's structured engineering format, KaTeX math, tables, and SI units.
+
+Exports:
+1. Q4_K_M .gguf to backend/models/custom-model.gguf for Ollama (`--export-gguf`)
+2. .litertlm bundle to backend/models/litert/ for Google AI Edge Gallery (`--export-litert`)
 
 Requires a CUDA GPU (works cleanly on Google Colab T4 16GB or local NVIDIA GPU).
 
 Usage:
     python backend/training/train_engibot.py --base-model Qwen/Qwen2.5-3B-Instruct --epochs 3 --export-gguf
+    python backend/training/train_engibot.py --edge-preset --epochs 3 --export-litert
 """
 import argparse
 import json
+import shutil
+import subprocess
 from pathlib import Path
+from typing import List, Optional
 
 TRAINING_DIR = Path(__file__).resolve().parent
 DEFAULT_TRAIN_FILE = TRAINING_DIR / "data" / "engibot_train.jsonl"
 DEFAULT_EVAL_FILE = TRAINING_DIR / "data" / "engibot_eval.jsonl"
 DEFAULT_OUTPUT_DIR = TRAINING_DIR / "checkpoints" / "engibot-lora"
+DEFAULT_MERGED_DIR = TRAINING_DIR / "checkpoints" / "engibot-merged"
 DEFAULT_GGUF_DIR = TRAINING_DIR.parent / "models"
+DEFAULT_LITERT_DIR = TRAINING_DIR.parent / "models" / "litert"
+DEFAULT_BASE_MODEL = "Qwen/Qwen2.5-3B-Instruct"
+EDGE_GALLERY_BASE_MODEL = "google/gemma-3-1b-it"
+
+
+def resolve_base_model(base_model: str, edge_preset: bool = False) -> str:
+    """Resolve effective Hugging Face model ID when --edge-preset is requested."""
+    if edge_preset and (not base_model or base_model == DEFAULT_BASE_MODEL):
+        return EDGE_GALLERY_BASE_MODEL
+    return base_model
+
+
+def build_litert_export_command(
+    merged_dir: Path,
+    litert_dir: Path,
+    quantization_recipe: str = "dynamic_wi4_afp32",
+    externalize_embedder: bool = True,
+) -> List[str]:
+    """Build the `litert-torch export_hf` CLI command to compile a .litertlm edge bundle."""
+    cmd = [
+        "litert-torch",
+        "export_hf",
+        f"--model={merged_dir}",
+        f"--output_dir={litert_dir}",
+        f"--quantization_recipe={quantization_recipe}",
+    ]
+    if externalize_embedder:
+        cmd.append("--externalize_embedder")
+    return cmd
+
+
+def merge_lora_to_hf(
+    adapter_dir: Path,
+    base_model: str,
+    merged_dir: Path,
+    unsloth_model=None,
+    tokenizer=None,
+) -> Path:
+    """Merge trained LoRA adapters into standalone 16-bit Hugging Face weights for LiteRT/GGUF export."""
+    merged_path = Path(merged_dir)
+    merged_path.mkdir(parents=True, exist_ok=True)
+    if unsloth_model is not None and tokenizer is not None:
+        print(f"[MERGING] Saving merged 16-bit weights via Unsloth -> {merged_path} ...")
+        unsloth_model.save_pretrained_merged(
+            str(merged_path),
+            tokenizer,
+            save_method="merged_16bit",
+        )
+        return merged_path
+
+    import torch
+    from peft import AutoPeftModelForCausalLM
+    from transformers import AutoTokenizer
+
+    print(f"[MERGING] Loading LoRA adapter from {adapter_dir} onto {base_model} ...")
+    merged_tok = tokenizer or AutoTokenizer.from_pretrained(str(adapter_dir), trust_remote_code=True)
+    peft_model = AutoPeftModelForCausalLM.from_pretrained(
+        str(adapter_dir),
+        torch_dtype=torch.bfloat16 if _supports_bf16() else torch.float16,
+        device_map="auto",
+        trust_remote_code=True,
+    )
+    merged_model = peft_model.merge_and_unload()
+    merged_model.save_pretrained(str(merged_path), safe_serialization=True)
+    merged_tok.save_pretrained(str(merged_path))
+    print(f"[MERGED READY] Saved 16-bit Hugging Face checkpoint to {merged_path}")
+    return merged_path
+
+
+def export_litert_edge_bundle(
+    merged_dir: Path,
+    litert_dir: Path,
+    quantization_recipe: str = "dynamic_wi4_afp32",
+    externalize_embedder: bool = True,
+) -> Optional[Path]:
+    """Convert merged HF weights into a .litertlm bundle for Google AI Edge Gallery."""
+    out_dir = Path(litert_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = build_litert_export_command(
+        Path(merged_dir),
+        out_dir,
+        quantization_recipe=quantization_recipe,
+        externalize_embedder=externalize_embedder,
+    )
+    cli_path = shutil.which("litert-torch")
+    if not cli_path:
+        print("[LITERT WARNING] `litert-torch` CLI not found in PATH.")
+        print("Install it (`pip install litert-torch`) and run:")
+        print("  " + " ".join(cmd))
+        return None
+
+    cmd[0] = cli_path
+    print(f"[EXPORTING LITERT] Compiling .litertlm ({quantization_recipe}) into {out_dir} ...")
+    subprocess.run(cmd, check=True)
+    bundles = sorted(out_dir.glob("*.litertlm"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if bundles:
+        print(f"[LITERT READY] On-device Edge Gallery bundle: {bundles[0]}")
+        print("Next step: Import this .litertlm file into Google AI Edge Gallery (Android/iOS).")
+        return bundles[0]
+    print(f"[LITERT COMPLETE] Exported LiteRT artifacts to {out_dir}")
+    return out_dir
 
 
 def load_jsonl(path: Path):
@@ -116,6 +224,21 @@ def train_with_unsloth(args, train_rows, eval_rows):
         print(f"[GGUF READY] Model exported for Ollama: {target_gguf}")
         print("Next step: cd backend/models && ollama create engibot-model -f Modelfile")
 
+    if args.export_litert:
+        merged_path = merge_lora_to_hf(
+            Path(args.output_dir),
+            args.base_model,
+            Path(args.merged_dir),
+            unsloth_model=model,
+            tokenizer=tokenizer,
+        )
+        export_litert_edge_bundle(
+            merged_path,
+            Path(args.litert_dir),
+            quantization_recipe=args.litert_quantization,
+            externalize_embedder=not args.no_externalize_embedder,
+        )
+
 
 def train_with_trl_fallback(args, train_rows, eval_rows):
     import torch
@@ -193,6 +316,19 @@ def train_with_trl_fallback(args, train_rows, eval_rows):
             "[INFO] Install `unsloth` or convert via `llama.cpp/convert_hf_to_gguf.py` "
             "after merging LoRA weights to produce backend/models/custom-model.gguf."
         )
+    if args.export_litert:
+        merged_path = merge_lora_to_hf(
+            Path(args.output_dir),
+            args.base_model,
+            Path(args.merged_dir),
+            tokenizer=tokenizer,
+        )
+        export_litert_edge_bundle(
+            merged_path,
+            Path(args.litert_dir),
+            quantization_recipe=args.litert_quantization,
+            externalize_embedder=not args.no_externalize_embedder,
+        )
 
 
 def _supports_bf16() -> bool:
@@ -204,12 +340,15 @@ def _supports_bf16() -> bool:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Fine-tune EngiBot with QLoRA")
-    parser.add_argument("--base-model", type=str, default="Qwen/Qwen2.5-3B-Instruct")
+    parser = argparse.ArgumentParser(description="Fine-tune EngiBot with QLoRA (GGUF + LiteRT Edge Export)")
+    parser.add_argument("--base-model", type=str, default=DEFAULT_BASE_MODEL)
+    parser.add_argument("--edge-preset", action="store_true", help=f"Use Google Gemma Edge Gallery preset ({EDGE_GALLERY_BASE_MODEL})")
     parser.add_argument("--train-file", type=str, default=str(DEFAULT_TRAIN_FILE))
     parser.add_argument("--eval-file", type=str, default=str(DEFAULT_EVAL_FILE))
     parser.add_argument("--output-dir", type=str, default=str(DEFAULT_OUTPUT_DIR))
+    parser.add_argument("--merged-dir", type=str, default=str(DEFAULT_MERGED_DIR))
     parser.add_argument("--gguf-dir", type=str, default=str(DEFAULT_GGUF_DIR))
+    parser.add_argument("--litert-dir", type=str, default=str(DEFAULT_LITERT_DIR))
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=4)
@@ -218,8 +357,13 @@ def main():
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--quantization", type=str, default="q4_k_m")
+    parser.add_argument("--litert-quantization", type=str, default="dynamic_wi4_afp32")
+    parser.add_argument("--no-externalize-embedder", action="store_true")
     parser.add_argument("--export-gguf", action="store_true")
+    parser.add_argument("--export-litert", action="store_true")
     args = parser.parse_args()
+    args.base_model = resolve_base_model(args.base_model, args.edge_preset)
+    print(f"[BASE MODEL] {args.base_model}")
 
     train_path = Path(args.train_file)
     if not train_path.exists():

@@ -2,6 +2,8 @@
 # Instructions:
 # 1. Place your trained .gguf file in this folder (backend/models/) as custom-model.gguf
 #    (or export it automatically with backend/training/train_engibot.py)
+#    Tip: To also build an offline .litertlm mobile bundle for Google AI Edge Gallery,
+#    add `--edge-preset --export-litert` to train_engibot.py.
 # 2. Run: ollama create engibot-model -f Modelfile
 #    (or double-click import-model.bat)
 

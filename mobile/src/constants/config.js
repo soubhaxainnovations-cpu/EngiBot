@@ -41,6 +41,16 @@ export const MODEL_OPTIONS = [
     desc: 'Specialized mathematical, algorithmic, and engineering structural derivation model.',
   },
   {
+    id: 'gemma',
+    name: 'Google Gemma 4 (Edge Core)',
+    shortName: 'Gemma Edge',
+    subtitle: 'AI Edge Gallery • Gemma 4 / 3 API',
+    badge: '📱 Edge Gallery Core',
+    color: '#0ea5e9',
+    icon: 'layers',
+    desc: 'Cloud API bridge for Google AI Edge Gallery Gemma 4 / 3 models — matches your offline .litertlm edge exports.',
+  },
+  {
     id: 'nemotron-omni',
     name: 'Nemotron 30B Omni Reasoning',
     shortName: 'Nemotron 30B',

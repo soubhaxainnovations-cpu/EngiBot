@@ -41,6 +41,10 @@ services:
         value: openai/gpt-oss-120b
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMMA_MODEL
+        value: gemma-3-27b-it
       - key: AI_PROVIDER
         value: auto
       # Email OTP Delivery (HTTPS APIs to bypass Render free SMTP block)

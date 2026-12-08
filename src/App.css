@@ -672,6 +672,12 @@
   border: 1px solid #ddd6fe;
 }
 
+.model-pill-badge.badge-gemma {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1px solid #bae6fd;
+}
+
 .model-check-icon {
   color: #2563eb;
 }

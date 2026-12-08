@@ -65,15 +65,19 @@ EngiBot supports **both your custom locally trained dataset model** (via Ollama)
    ```
    > When set to `auto` or `ollama`, EngiBot queries your custom local trained model first! If Ollama is offline, it seamlessly falls back to OpenRouter cloud models.
 
-### ☁️ Cloud AI Fallback (OpenRouter)
+### ☁️ Cloud & Google Gemma Edge Gallery API Setup
 
 Settings in `backend/.env`:
 ```env
 OPENROUTER_API_KEY=your_openrouter_api_key
 OPENROUTER_MODEL=google/gemma-4-31b-it:free
+
+# Optional: Direct Google AI Studio API key for Google Gemma Edge Core on Web & Mobile
+GEMINI_API_KEY=your_google_ai_studio_key
+GEMMA_MODEL=gemma-3-27b-it
 ```
 
-> **Smart Fallback**: The backend includes automatic model fallback. If the primary model is busy or rate-limited, it automatically routes the prompt to backup models (`liquid/lfm-2.5-2.6b:free`, `cohere/north-mini-code:free`, etc.) to guarantee seamless responses.
+> **Smart Fallback**: Selecting **Google Gemma 4 (Edge Core)** routes via `GEMINI_API_KEY` (if configured) or OpenRouter Gemma 4/3 free tiers with automatic cloud fallback. To export your custom EngiBot fine-tune as both `.gguf` and `.litertlm` for Google AI Edge Gallery, see `backend/training/README.md`.
 
 ---
 
