@@ -359,15 +359,26 @@ export function buildWebHandoffUrl(baseUrl, { handoffCode = '', conversationId =
 }
 
 const DIRECT_GOOGLE_MODELS = [
-  { id: 'gemma-4-31b-it', label: 'Google Gemma 4 Edge (gemma-4-31b-it • Direct)' },
-  { id: 'gemma-4-26b-a4b-it', label: 'Google Gemma 4 Edge (gemma-4-26b-a4b-it • Direct)' },
-  { id: 'gemini-flash-lite-latest', label: 'Google Gemini Edge (gemini-flash-lite-latest • Direct)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Google Gemini Edge (gemini-3.5-flash-lite • Direct)' },
+  { id: 'gemma-4-26b-a4b-it', label: 'Google Gemma 4 Edge (gemma-4-26b-a4b-it • Direct)', timeoutMs: 8500 },
+  { id: 'gemma-4-31b-it', label: 'Google Gemma 4 Edge (gemma-4-31b-it • Direct)', timeoutMs: 8500 },
+  { id: 'gemini-flash-lite-latest', label: 'Google Gemini Edge (gemini-flash-lite-latest • Direct)', timeoutMs: 14000 },
+  { id: 'gemini-3.5-flash-lite', label: 'Google Gemini Edge (gemini-3.5-flash-lite • Direct)', timeoutMs: 14000 },
 ];
 
-export function isGoogleClientKey(key) {
+export function classifyApiKeyProvider(key) {
   const clean = String(key || '').trim();
-  return clean.startsWith('AIza') || clean.startsWith('AQ.');
+  if (!clean) return { id: 'empty', valid: false, label: '' };
+  if (clean.startsWith('hf_') && clean.length >= 16) return { id: 'hf', valid: true, label: 'Hugging Face' };
+  if (clean.startsWith('nvapi-') && clean.length >= 16) return { id: 'nvidia', valid: true, label: 'NVIDIA NIM' };
+  if ((clean.startsWith('AIza') || clean.startsWith('AQ.')) && clean.length >= 20) {
+    return { id: 'google', valid: true, label: 'Google AI (Direct Ready)' };
+  }
+  if (clean.startsWith('sk-or-') && clean.length >= 20) return { id: 'openrouter', valid: true, label: 'OpenRouter' };
+  return { id: 'invalid', valid: false, label: 'Invalid key format' };
+}
+
+export function isGoogleClientKey(key) {
+  return classifyApiKeyProvider(key).id === 'google';
 }
 
 export function isGemmaRegionNotice(payload, text) {
@@ -413,7 +424,7 @@ export async function callGoogleGemmaDirect({
     };
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 16000);
+    const timer = setTimeout(() => controller.abort(), m.timeoutMs || 12000);
     const onAbort = () => controller.abort();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 

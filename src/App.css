@@ -715,6 +715,22 @@
   gap: 4px;
 }
 
+.gemma-key-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gemma-key-toggle {
+  background: transparent;
+  border: none;
+  color: #0284c7;
+  font-size: 0.69rem;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
 .gemma-key-clear {
   background: transparent;
   border: none;
@@ -737,9 +753,28 @@
   outline: none;
 }
 
+.gemma-key-input.masked {
+  -webkit-text-security: disc;
+}
+
 .gemma-key-input:focus {
   border-color: #0284c7;
   box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.14);
+}
+
+.gemma-key-status {
+  font-size: 0.68rem;
+  font-weight: 700;
+  margin-top: 4px;
+  line-height: 1.25;
+}
+
+.gemma-key-status.valid {
+  color: #047857;
+}
+
+.gemma-key-status.invalid {
+  color: #b45309;
 }
 
 .gemma-key-hint {

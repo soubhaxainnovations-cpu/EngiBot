@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   buildWebHandoffUrl,
   callGoogleGemmaDirect,
+  classifyApiKeyProvider,
   formatLatexToUnicode,
   getAuthHeaders,
   isGemmaRegionNotice,
@@ -164,8 +165,13 @@ test('parseDeepLinkUrl, buildWebHandoffUrl, and isSafeExternalUrl validate Web <
 });
 
 test('isGoogleClientKey, isGemmaRegionNotice, and callGoogleGemmaDirect handle AQ/AIza direct fallback', async () => {
-  assert.equal(isGoogleClientKey('AQ.Ab8RN6Test'), true);
-  assert.equal(isGoogleClientKey('AIzaTest123'), true);
+  assert.equal(classifyApiKeyProvider('1234567').valid, false);
+  assert.equal(classifyApiKeyProvider('hf_TestToken1234567890').id, 'hf');
+  assert.equal(classifyApiKeyProvider('nvapi-TestToken1234567890').id, 'nvidia');
+  assert.equal(classifyApiKeyProvider('AQ.Ab8RN6TestKey1234567890').id, 'google');
+  assert.equal(classifyApiKeyProvider('sk-or-v1-TestKey1234567890').id, 'openrouter');
+  assert.equal(isGoogleClientKey('AQ.Ab8RN6TestKey1234567890'), true);
+  assert.equal(isGoogleClientKey('AIzaTestKey123456789012345'), true);
   assert.equal(isGoogleClientKey('sk-or-abc'), false);
   assert.equal(
     isGemmaRegionNotice({ model_used: 'Notice (Google Gemma 4 Edge Core)', response: 'User location is not supported' }),
@@ -188,7 +194,7 @@ test('isGoogleClientKey, isGemmaRegionNotice, and callGoogleGemmaDirect handle A
   };
 
   const out = await callGoogleGemmaDirect({
-    apiKey: 'AQ.Ab8RN6UserKey',
+    apiKey: 'AQ.Ab8RN6UserKey1234567890',
     prompt: 'State Gauss law',
     discipline: 'eee',
     mode: 'learn',
@@ -196,7 +202,7 @@ test('isGoogleClientKey, isGemmaRegionNotice, and callGoogleGemmaDirect handle A
   });
 
   assert.equal(calls.length, 3);
-  assert.equal(calls[0].headers['x-goog-api-key'], 'AQ.Ab8RN6UserKey');
+  assert.equal(calls[0].headers['x-goog-api-key'], 'AQ.Ab8RN6UserKey1234567890');
   assert.ok(calls[0].body.contents[0].parts[0].text.includes('[System Instructions]'));
   assert.equal(out.text, 'Direct client Google Edge response');
   assert.equal(out.modelUsed, 'Google Gemini Edge (gemini-flash-lite-latest • Direct)');

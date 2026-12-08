@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Modal,
   Platform,
@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { DISCIPLINES, MODEL_OPTIONS, getPalette } from '../constants/config';
+import { classifyApiKeyProvider } from '../utils/formatters';
 
 export function ModelPickerModal({
   visible,
@@ -22,6 +23,8 @@ export function ModelPickerModal({
   onChangeGemmaApiKey,
 }) {
   const palette = getPalette(isDark);
+  const [showKey, setShowKey] = useState(false);
+  const keyStatus = classifyApiKeyProvider(gemmaApiKey);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -63,9 +66,16 @@ export function ModelPickerModal({
                           Optional Gemma API Key (HF / NVIDIA / Google / OpenRouter)
                         </Text>
                         {Boolean(gemmaApiKey && gemmaApiKey.trim()) && (
-                          <TouchableOpacity onPress={() => onChangeGemmaApiKey('')}>
-                            <Text style={{ color: '#ef4444', fontSize: 11.5, fontWeight: '700' }}>Clear</Text>
-                          </TouchableOpacity>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <TouchableOpacity onPress={() => setShowKey((prev) => !prev)}>
+                              <Text style={{ color: '#0284c7', fontSize: 11.5, fontWeight: '700' }}>
+                                {showKey ? 'Hide' : 'Show'}
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity onPress={() => onChangeGemmaApiKey('')}>
+                              <Text style={{ color: '#ef4444', fontSize: 11.5, fontWeight: '700' }}>Clear</Text>
+                            </TouchableOpacity>
+                          </View>
                         )}
                       </View>
                       <TextInput
@@ -73,7 +83,7 @@ export function ModelPickerModal({
                         onChangeText={onChangeGemmaApiKey}
                         placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-... key"
                         placeholderTextColor={palette.textMuted}
-                        secureTextEntry
+                        secureTextEntry={!showKey}
                         autoCapitalize="none"
                         autoCorrect={false}
                         style={[
@@ -85,6 +95,20 @@ export function ModelPickerModal({
                           },
                         ]}
                       />
+                      {keyStatus.id !== 'empty' && (
+                        <Text
+                          style={{
+                            color: keyStatus.valid ? '#10b981' : '#d97706',
+                            fontSize: 11,
+                            fontWeight: '700',
+                            marginTop: 5,
+                          }}
+                        >
+                          {keyStatus.valid
+                            ? `✓ Detected: ${keyStatus.label}`
+                            : '⚠ Paste a full hf_..., nvapi-..., AIza/AQ..., or sk-or-... key'}
+                        </Text>
+                      )}
                     </View>
                   )}
                 </View>

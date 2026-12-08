@@ -32,6 +32,7 @@ import {
   apiRequest,
   buildWebHandoffUrl,
   callGoogleGemmaDirect,
+  classifyApiKeyProvider,
   getAuthHeaders,
   isGemmaRegionNotice,
   isGoogleClientKey,
@@ -928,7 +929,7 @@ export default function App() {
       mode,
       language: 'en',
       model_provider: selectedModel,
-      ...(selectedModel === 'gemma' && gemmaApiKey.trim()
+      ...(selectedModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
         ? { custom_api_key: gemmaApiKey.trim() }
         : {}),
       attachment_url: fileUrl,

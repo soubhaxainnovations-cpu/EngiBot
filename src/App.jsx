@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
-import { isGoogleClientKey, isGemmaRegionNotice, callGoogleGemmaDirect } from '../mobile/src/utils/formatters'
+import { classifyApiKeyProvider, isGoogleClientKey, isGemmaRegionNotice, callGoogleGemmaDirect } from '../mobile/src/utils/formatters'
 import './App.css'
 
 const IMAGE_SIZE_PRESETS = {
@@ -211,11 +211,17 @@ function App() {
   })
   const [gemmaApiKey, setGemmaApiKey] = useState(() => {
     try {
-      return localStorage.getItem('engibot_gemma_api_key') || ''
+      const saved = localStorage.getItem('engibot_gemma_api_key') || ''
+      if (saved && !classifyApiKeyProvider(saved).valid) {
+        localStorage.removeItem('engibot_gemma_api_key')
+        return ''
+      }
+      return saved
     } catch {
       return ''
     }
   })
+  const [showGemmaKey, setShowGemmaKey] = useState(false)
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false)
   const modelDropdownRef = useRef(null)
 
@@ -2784,7 +2790,7 @@ function App() {
       file_size: fileSize,
       file_text: fileText,
       model_provider: selectedModel,
-      ...(selectedModel === 'gemma' && gemmaApiKey.trim()
+      ...(selectedModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
         ? { custom_api_key: gemmaApiKey.trim() }
         : {}),
     }
@@ -6829,38 +6835,62 @@ function App() {
                                 </div>
                               </div>
                               <p className="model-option-desc">{opt.description}</p>
-                              {opt.id === 'gemma' && (
-                                <div
-                                  className="gemma-key-box"
-                                  onClick={(e) => e.stopPropagation()}
-                                  onMouseDown={(e) => e.stopPropagation()}
-                                >
-                                  <div className="gemma-key-header">
-                                    <span><Key size={11} /> Personal API Key (Optional)</span>
-                                    {gemmaApiKey.trim() && (
-                                      <button
-                                        type="button"
-                                        className="gemma-key-clear"
-                                        onClick={() => handleGemmaApiKeyChange('')}
-                                        title="Clear saved Gemma API key"
-                                      >
-                                        Clear
-                                      </button>
+                              {opt.id === 'gemma' && (() => {
+                                const keyStatus = classifyApiKeyProvider(gemmaApiKey);
+                                return (
+                                  <div
+                                    className="gemma-key-box"
+                                    onClick={(e) => e.stopPropagation()}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="gemma-key-header">
+                                      <span><Key size={11} /> Personal API Key (Optional)</span>
+                                      <div className="gemma-key-actions">
+                                        {gemmaApiKey.trim() && (
+                                          <button
+                                            type="button"
+                                            className="gemma-key-toggle"
+                                            onClick={() => setShowGemmaKey(prev => !prev)}
+                                          >
+                                            {showGemmaKey ? 'Hide' : 'Show'}
+                                          </button>
+                                        )}
+                                        {gemmaApiKey.trim() && (
+                                          <button
+                                            type="button"
+                                            className="gemma-key-clear"
+                                            onClick={() => handleGemmaApiKeyChange('')}
+                                            title="Clear saved Gemma API key"
+                                          >
+                                            Clear
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <input
+                                      type="text"
+                                      name="engibot-byok-api-key"
+                                      data-lpignore="true"
+                                      data-1p-ignore="true"
+                                      spellCheck={false}
+                                      className={`gemma-key-input ${showGemmaKey ? '' : 'masked'}`}
+                                      value={gemmaApiKey}
+                                      onChange={(e) => handleGemmaApiKeyChange(e.target.value)}
+                                      placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-..."
+                                      autoComplete="off"
+                                    />
+                                    {keyStatus.id !== 'empty' ? (
+                                      <div className={`gemma-key-status ${keyStatus.valid ? 'valid' : 'invalid'}`}>
+                                        {keyStatus.valid ? `✓ Detected: ${keyStatus.label}` : '⚠ Paste a full hf_..., nvapi-..., AIza/AQ..., or sk-or-... key'}
+                                      </div>
+                                    ) : (
+                                      <div className="gemma-key-hint">
+                                        Accepts Hugging Face (works everywhere), NVIDIA NIM, Google AI Studio, or OpenRouter keys. Stored locally only.
+                                      </div>
                                     )}
                                   </div>
-                                  <input
-                                    type="password"
-                                    className="gemma-key-input"
-                                    value={gemmaApiKey}
-                                    onChange={(e) => handleGemmaApiKeyChange(e.target.value)}
-                                    placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-..."
-                                    autoComplete="off"
-                                  />
-                                  <div className="gemma-key-hint">
-                                    Accepts Hugging Face (works everywhere), NVIDIA NIM, Google AI Studio, or OpenRouter keys. Stored locally only.
-                                  </div>
-                                </div>
-                              )}
+                                );
+                              })()}
                             </div>
                           );
                         })}
