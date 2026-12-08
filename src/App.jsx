@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
+import { isGoogleClientKey, isGemmaRegionNotice, callGoogleGemmaDirect } from '../mobile/src/utils/formatters'
 import './App.css'
 
 const IMAGE_SIZE_PRESETS = {
@@ -2886,7 +2887,6 @@ function App() {
         const data = await fallbackRes.json()
         donePayload = data
         targetText = data.response || ''
-        streamFinished = true
       } else if (!streamRes.ok) {
         let errMsg = `Server returned status ${streamRes.status}`
         try {
@@ -2944,7 +2944,6 @@ function App() {
               } else if (ev.type === 'done') {
                 donePayload = ev
                 targetText = ev.response ?? targetText
-                streamFinished = true
               } else if (ev.type === 'error') {
                 throw new Error(ev.detail || 'Error generating response.')
               }
@@ -2958,10 +2957,28 @@ function App() {
           processSseChunk(decoder.decode(value, { stream: true }))
         }
         processSseChunk(decoder.decode() + '\n\n')
-        if (!streamFinished) {
-          streamFinished = true
+      }
+
+      if (selectedModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
+        const direct = await callGoogleGemmaDirect({
+          apiKey: gemmaApiKey,
+          prompt: sentMessage,
+          discipline: activeDiscipline.id,
+          mode: activeMode,
+          history: messages,
+          signal: abortController.signal,
+        })
+        if (direct?.text) {
+          displayedLen = 0
+          targetText = direct.text
+          donePayload = {
+            ...(donePayload || {}),
+            response: direct.text,
+            model_used: direct.modelUsed,
+          }
         }
       }
+      streamFinished = true
 
       await drainPromise
     } catch (error) {

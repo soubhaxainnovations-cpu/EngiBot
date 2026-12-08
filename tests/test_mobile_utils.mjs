@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 
 import {
   buildWebHandoffUrl,
+  callGoogleGemmaDirect,
   formatLatexToUnicode,
   getAuthHeaders,
+  isGemmaRegionNotice,
+  isGoogleClientKey,
   isSafeExternalUrl,
   parseDeepLinkUrl,
   parseIntArray,
@@ -158,4 +161,43 @@ test('parseDeepLinkUrl, buildWebHandoffUrl, and isSafeExternalUrl validate Web <
     buildWebHandoffUrl('https://engibot.pages.dev'),
     'https://engibot.pages.dev/'
   );
+});
+
+test('isGoogleClientKey, isGemmaRegionNotice, and callGoogleGemmaDirect handle AQ/AIza direct fallback', async () => {
+  assert.equal(isGoogleClientKey('AQ.Ab8RN6Test'), true);
+  assert.equal(isGoogleClientKey('AIzaTest123'), true);
+  assert.equal(isGoogleClientKey('sk-or-abc'), false);
+  assert.equal(
+    isGemmaRegionNotice({ model_used: 'Notice (Google Gemma 4 Edge Core)', response: 'User location is not supported' }),
+    true
+  );
+  assert.equal(isGemmaRegionNotice({ model_used: 'Gemma 4 31B (Edge Core)', response: 'Normal answer' }), false);
+
+  const calls = [];
+  const fakeFetch = async (url, opts) => {
+    calls.push({ url, headers: opts.headers, body: JSON.parse(opts.body) });
+    if (url.includes('gemma-4-')) {
+      return { ok: false, status: 503 };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: 'Direct client Google Edge response' }] } }],
+      }),
+    };
+  };
+
+  const out = await callGoogleGemmaDirect({
+    apiKey: 'AQ.Ab8RN6UserKey',
+    prompt: 'State Gauss law',
+    discipline: 'eee',
+    mode: 'learn',
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].headers['x-goog-api-key'], 'AQ.Ab8RN6UserKey');
+  assert.ok(calls[0].body.contents[0].parts[0].text.includes('[System Instructions]'));
+  assert.equal(out.text, 'Direct client Google Edge response');
+  assert.equal(out.modelUsed, 'Google Gemini Edge (gemini-flash-lite-latest • Direct)');
 });

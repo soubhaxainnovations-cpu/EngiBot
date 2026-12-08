@@ -28,7 +28,16 @@ import {
   getPalette,
   resolveAttachmentUrl,
 } from './src/constants/config';
-import { apiRequest, buildWebHandoffUrl, getAuthHeaders, parseDeepLinkUrl, streamChatViaXHR } from './src/utils/formatters';
+import {
+  apiRequest,
+  buildWebHandoffUrl,
+  callGoogleGemmaDirect,
+  getAuthHeaders,
+  isGemmaRegionNotice,
+  isGoogleClientKey,
+  parseDeepLinkUrl,
+  streamChatViaXHR,
+} from './src/utils/formatters';
 import { copyOrShareText } from './src/utils/share';
 import FormattedAIMessage from './src/components/FormattedAIMessage';
 import AuthScreen from './src/components/AuthScreen';
@@ -999,7 +1008,6 @@ export default function App() {
         onDone: (ev) => {
           donePayload = ev;
           targetText = ev.response ?? targetText;
-          streamFinished = true;
         },
       });
       streamAbortRef.current = () => {
@@ -1011,7 +1019,6 @@ export default function App() {
       try {
         const res = await streamTask.promise;
         if (res?.aborted || wasAborted) return;
-        if (!streamFinished) streamFinished = true;
       } catch (streamErr) {
         if (!streamErr?.isStreamUnsupported) throw streamErr;
         // Fallback to /api/chat with smooth live typing reveal
@@ -1022,8 +1029,27 @@ export default function App() {
         }, 60000);
         donePayload = data;
         targetText = data.response || '';
-        streamFinished = true;
       }
+
+      if (!wasAborted && selectedModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
+        const direct = await callGoogleGemmaDirect({
+          apiKey: gemmaApiKey,
+          prompt: text,
+          discipline: targetDiscipline.id,
+          mode,
+          history: messages,
+        });
+        if (!wasAborted && direct?.text) {
+          displayedLen = 0;
+          targetText = direct.text;
+          donePayload = {
+            ...(donePayload || {}),
+            response: direct.text,
+            model_used: direct.modelUsed,
+          };
+        }
+      }
+      streamFinished = true;
 
       await drainPromise;
     } catch (err) {

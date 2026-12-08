@@ -357,3 +357,89 @@ export function buildWebHandoffUrl(baseUrl, { handoffCode = '', conversationId =
   }
   return query.length > 0 ? `${root}/?${query.join('&')}` : `${root}/`;
 }
+
+const DIRECT_GOOGLE_MODELS = [
+  { id: 'gemma-4-31b-it', label: 'Google Gemma 4 Edge (gemma-4-31b-it • Direct)' },
+  { id: 'gemma-4-26b-a4b-it', label: 'Google Gemma 4 Edge (gemma-4-26b-a4b-it • Direct)' },
+  { id: 'gemini-flash-lite-latest', label: 'Google Gemini Edge (gemini-flash-lite-latest • Direct)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Google Gemini Edge (gemini-3.5-flash-lite • Direct)' },
+];
+
+export function isGoogleClientKey(key) {
+  const clean = String(key || '').trim();
+  return clean.startsWith('AIza') || clean.startsWith('AQ.');
+}
+
+export function isGemmaRegionNotice(payload, text) {
+  const used = String(payload?.model_used || '');
+  const body = String(payload?.response || text || '').toLowerCase();
+  return used.includes('Notice (Google Gemma 4') && (body.includes('user location is not supported') || body.includes('upstream'));
+}
+
+export async function callGoogleGemmaDirect({
+  apiKey,
+  prompt,
+  discipline = 'general',
+  mode = 'learn',
+  history = [],
+  signal,
+  fetchImpl = fetch,
+}) {
+  const cleanKey = String(apiKey || '').trim();
+  if (!isGoogleClientKey(cleanKey)) return null;
+
+  const sysText = `You are EngiBot (${String(discipline).toUpperCase()}, ${String(mode).toUpperCase()} mode). Deliver ChatGPT-grade engineering explanations with KaTeX math ($...$ / $$...$$), Markdown tables, SI units, and clear step-by-step derivations.`;
+  const recent = (history || [])
+    .filter((m) => m && m.content && !m.isStreaming && !m.isError)
+    .slice(-8)
+    .map((m) => ({
+      role: m.role === 'user' ? 'user' : 'model',
+      parts: [{ text: String(m.content) }],
+    }));
+
+  for (const m of DIRECT_GOOGLE_MODELS) {
+    const isGemma = m.id.includes('gemma');
+    const contents = [
+      ...recent,
+      {
+        role: 'user',
+        parts: [{ text: isGemma ? `[System Instructions]\n${sysText}\n\n[User Query]\n${prompt}` : String(prompt) }],
+      },
+    ];
+    const body = {
+      contents,
+      generationConfig: { temperature: 0.25, topP: 0.9, maxOutputTokens: 3072 },
+      ...(isGemma ? {} : { systemInstruction: { parts: [{ text: sysText }] } }),
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16000);
+    const onAbort = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      const res = await fetchImpl(
+        `https://generativelanguage.googleapis.com/v1beta/models/${m.id}:generateContent`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cleanKey },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        },
+      );
+      if (!res.ok) continue;
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts.filter((p) => !p.thought && p.text).map((p) => p.text).join('').trim();
+      if (text) {
+        return { text, modelUsed: m.label };
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+  return null;
+}
