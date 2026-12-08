@@ -5,13 +5,22 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { DISCIPLINES, MODEL_OPTIONS, getPalette } from '../constants/config';
 
-export function ModelPickerModal({ visible, onClose, isDark, selectedModel, onSelectModel }) {
+export function ModelPickerModal({
+  visible,
+  onClose,
+  isDark,
+  selectedModel,
+  onSelectModel,
+  gemmaApiKey = '',
+  onChangeGemmaApiKey,
+}) {
   const palette = getPalette(isDark);
 
   return (
@@ -29,24 +38,56 @@ export function ModelPickerModal({ visible, onClose, isDark, selectedModel, onSe
             {MODEL_OPTIONS.map((m) => {
               const isSelected = selectedModel === m.id;
               return (
-                <TouchableOpacity
-                  key={m.id}
-                  style={[
-                    styles.rowItem,
-                    { backgroundColor: isSelected ? palette.accentSoft : 'transparent' },
-                  ]}
-                  onPress={() => onSelectModel(m.id)}
-                >
-                  <View style={[styles.iconCircle, { backgroundColor: palette.surfaceAlt }]}>
-                    <Ionicons name={m.icon} size={20} color={m.color} />
-                  </View>
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <Text style={[styles.rowName, { color: palette.text }]}>{m.name}</Text>
-                    <Text style={{ color: m.color, fontSize: 11, fontWeight: '700', marginTop: 1 }}>{m.badge}</Text>
-                    <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{m.desc}</Text>
-                  </View>
-                  {isSelected && <Ionicons name="checkmark-circle" size={20} color={palette.accent} />}
-                </TouchableOpacity>
+                <View key={m.id}>
+                  <TouchableOpacity
+                    style={[
+                      styles.rowItem,
+                      { backgroundColor: isSelected ? palette.accentSoft : 'transparent' },
+                    ]}
+                    onPress={() => onSelectModel(m.id)}
+                  >
+                    <View style={[styles.iconCircle, { backgroundColor: palette.surfaceAlt }]}>
+                      <Ionicons name={m.icon} size={20} color={m.color} />
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text style={[styles.rowName, { color: palette.text }]}>{m.name}</Text>
+                      <Text style={{ color: m.color, fontSize: 11, fontWeight: '700', marginTop: 1 }}>{m.badge}</Text>
+                      <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 2 }}>{m.desc}</Text>
+                    </View>
+                    {isSelected && <Ionicons name="checkmark-circle" size={20} color={palette.accent} />}
+                  </TouchableOpacity>
+                  {m.id === 'gemma' && onChangeGemmaApiKey && (
+                    <View style={[styles.keyBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
+                      <View style={styles.keyHeader}>
+                        <Text style={[styles.keyLabel, { color: '#0284c7' }]}>
+                          Optional Gemma API Key (Google AI Studio / OpenRouter)
+                        </Text>
+                        {Boolean(gemmaApiKey && gemmaApiKey.trim()) && (
+                          <TouchableOpacity onPress={() => onChangeGemmaApiKey('')}>
+                            <Text style={{ color: '#ef4444', fontSize: 11.5, fontWeight: '700' }}>Clear</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                      <TextInput
+                        value={gemmaApiKey}
+                        onChangeText={onChangeGemmaApiKey}
+                        placeholder="Paste AIza... or sk-or-... key"
+                        placeholderTextColor={palette.textMuted}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={[
+                          styles.keyInput,
+                          {
+                            color: palette.text,
+                            backgroundColor: palette.surface,
+                            borderColor: palette.border,
+                          },
+                        ]}
+                      />
+                    </View>
+                  )}
+                </View>
               );
             })}
           </ScrollView>
@@ -114,14 +155,14 @@ export function ToolsSheetModal({
     },
     ...(showExamPrep
       ? [
-          {
-            title: 'Exam Prep Suite (PYQs & Quizzes)',
-            desc: 'University PYQs, MCQ quizzes & revision flashcards',
-            icon: 'school',
-            color: '#f59e0b',
-            onPress: onOpenExamPrep,
-          },
-        ]
+        {
+          title: 'Exam Prep Suite (PYQs & Quizzes)',
+          desc: 'University PYQs, MCQ quizzes & revision flashcards',
+          icon: 'school',
+          color: '#f59e0b',
+          onPress: onOpenExamPrep,
+        },
+      ]
       : []),
     {
       title: 'AI CAD Schematic Studio',
@@ -194,4 +235,15 @@ const styles = StyleSheet.create({
   toolRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 0.5 },
   toolIcon: { width: 42, height: 42, borderRadius: 21, justifyContent: 'center', alignItems: 'center' },
   toolTitle: { fontSize: 15, fontWeight: '700' },
+  keyBox: {
+    marginLeft: 10,
+    marginRight: 10,
+    marginBottom: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  keyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  keyLabel: { fontSize: 11.5, fontWeight: '700', flex: 1, marginRight: 8 },
+  keyInput: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5 },
 });

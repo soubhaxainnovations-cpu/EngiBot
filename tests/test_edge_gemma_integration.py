@@ -29,6 +29,23 @@ def _mock_json_response(content_text: str):
     return resp
 
 
+def _mock_google_native_response(content_text: str):
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": content_text}]}}],
+        "usageMetadata": {"promptTokenCount": 14, "candidatesTokenCount": 9},
+    }
+    return resp
+
+
+def _mock_error_response(status_code: int, body_text: str):
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.text = body_text
+    return resp
+
+
 class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
     def test_provider_labels(self):
         self.assertEqual(ai_router._format_provider_label("gemini", "gemma-3-27b-it"), "Google Gemma Edge (gemma-3-27b-it)")
@@ -42,7 +59,7 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
 
         def fake_post(url, headers=None, json=None, timeout=None, stream=False):
             calls.append((url, headers, json))
-            return _mock_json_response("Direct Gemma answer")
+            return _mock_google_native_response("Direct Gemma 4 answer")
 
         env_patch = {
             "GEMINI_API_KEY": "AIzaServerGeminiKey",
@@ -64,12 +81,13 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
 
         self.assertEqual(len(calls), 1)
         url, headers, payload = calls[0]
-        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
-        self.assertEqual(headers["Authorization"], "Bearer AIzaServerGeminiKey")
-        self.assertEqual(payload["model"], "gemma-3-27b-it")
+        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent")
+        self.assertEqual(headers["x-goog-api-key"], "AIzaServerGeminiKey")
+        self.assertNotIn("systemInstruction", payload)
+        self.assertIn("[System Instructions]\nSystem prompt", payload["contents"][0]["parts"][0]["text"])
         self.assertEqual(events[-1][0], "done")
-        self.assertEqual(events[-1][1], "Direct Gemma answer")
-        self.assertEqual(events[-1][2], "Google Gemma Edge (gemma-3-27b-it)")
+        self.assertEqual(events[-1][1], "Direct Gemma 4 answer")
+        self.assertEqual(events[-1][2], "Google Gemma 4 Edge (gemma-4-31b-it)")
 
     def test_gemma_routes_via_openrouter_when_only_openrouter_key_present(self):
         calls = []
@@ -103,12 +121,74 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
         self.assertEqual(payload["model"], "google/gemma-4-31b-it:free")
         self.assertEqual(events[-1][2], "Gemma 4 31B (Edge Core)")
 
+    def test_gemma_openrouter_429_tries_backup_gemma_instead_of_breaking(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append(json["model"])
+            if json["model"] == "google/gemma-4-31b-it:free":
+                return _mock_error_response(429, '{"error":{"message":"Provider returned error","code":429}}')
+            return _mock_json_response("Gemma 4 26B backup worked")
+
+        env_patch = {
+            "GEMINI_API_KEY": "",
+            "GOOGLE_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "GEMMA_MODEL": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                events = list(
+                    ai_router.iter_ai_response(
+                        "System prompt",
+                        [],
+                        "Kirchhoff voltage law",
+                        preferred_provider="gemma",
+                        stream=False,
+                    )
+                )
+
+        self.assertEqual(calls, ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"])
+        self.assertEqual(events[-1][1], "Gemma 4 26B backup worked")
+        self.assertEqual(events[-1][2], "Gemma 4 26B (Edge Core)")
+
+    def test_gemma_does_not_silently_switch_to_groq_when_upstream_429(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, json["model"]))
+            return _mock_error_response(429, '{"error":{"message":"rate-limited upstream","code":429}}')
+
+        env_patch = {
+            "GEMINI_API_KEY": "",
+            "GOOGLE_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "GROQ_API_KEY": "gsk_should_not_silently_run",
+            "GEMMA_MODEL": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            with patch.object(ai_router.requests, "get", side_effect=Exception("Ollama offline")):
+                with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                    events = list(
+                        ai_router.iter_ai_response(
+                            "System prompt",
+                            [],
+                            "Stress strain curve",
+                            preferred_provider="gemma",
+                            stream=False,
+                        )
+                    )
+
+        self.assertTrue(all("openrouter.ai" in u for u, _ in calls))
+        self.assertEqual(events[-1][2], "Notice (Google Gemma 4 Edge Core)")
+        self.assertIn("did **not** fall back to another model", events[-1][1])
+
     def test_gemma_routes_via_custom_google_key(self):
         calls = []
 
         def fake_post(url, headers=None, json=None, timeout=None, stream=False):
             calls.append((url, headers, json))
-            return _mock_json_response("User AIza Gemma answer")
+            return _mock_google_native_response("User AIza Gemma answer")
 
         with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
             with patch.object(ai_router.requests, "post", side_effect=fake_post):
@@ -124,8 +204,8 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
                 )
 
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
-        self.assertEqual(calls[0][1]["Authorization"], "Bearer AIzaCustomKey999")
+        self.assertEqual(calls[0][0], "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent")
+        self.assertEqual(calls[0][1]["x-goog-api-key"], "AIzaCustomKey999")
         self.assertEqual(events[-1][0], "done")
 
     def test_model_status_and_admin_config_include_gemma(self):
@@ -141,9 +221,14 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
     def test_web_and_mobile_configs_include_gemma(self):
         web_app = (ROOT_DIR / "src" / "App.jsx").read_text(encoding="utf-8")
         mobile_cfg = (ROOT_DIR / "mobile" / "src" / "constants" / "config.js").read_text(encoding="utf-8")
+        mobile_app = (ROOT_DIR / "mobile" / "App.js").read_text(encoding="utf-8")
+        mobile_pickers = (ROOT_DIR / "mobile" / "src" / "components" / "PickerModals.js").read_text(encoding="utf-8")
         self.assertIn("id: 'gemma'", web_app)
         self.assertIn("badgeClass: 'badge-gemma'", web_app)
+        self.assertIn("engibot_gemma_api_key", web_app)
         self.assertIn("id: 'gemma'", mobile_cfg)
+        self.assertIn("engibot_gemma_api_key", mobile_app)
+        self.assertIn("onChangeGemmaApiKey", mobile_pickers)
 
     def test_training_edge_preset_and_litert_export_helpers(self):
         self.assertEqual(

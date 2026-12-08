@@ -208,8 +208,24 @@ function App() {
       return 'auto'
     }
   })
+  const [gemmaApiKey, setGemmaApiKey] = useState(() => {
+    try {
+      return localStorage.getItem('engibot_gemma_api_key') || ''
+    } catch {
+      return ''
+    }
+  })
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false)
   const modelDropdownRef = useRef(null)
+
+  const handleGemmaApiKeyChange = (val) => {
+    setGemmaApiKey(val)
+    try {
+      const clean = (val || '').trim()
+      if (clean) localStorage.setItem('engibot_gemma_api_key', clean)
+      else localStorage.removeItem('engibot_gemma_api_key')
+    } catch { }
+  }
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -2766,7 +2782,10 @@ function App() {
       file_name: fileName,
       file_size: fileSize,
       file_text: fileText,
-      model_provider: selectedModel
+      model_provider: selectedModel,
+      ...(selectedModel === 'gemma' && gemmaApiKey.trim()
+        ? { custom_api_key: gemmaApiKey.trim() }
+        : {}),
     }
 
     let targetText = ''
@@ -6793,6 +6812,38 @@ function App() {
                                 </div>
                               </div>
                               <p className="model-option-desc">{opt.description}</p>
+                              {opt.id === 'gemma' && (
+                                <div
+                                  className="gemma-key-box"
+                                  onClick={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                >
+                                  <div className="gemma-key-header">
+                                    <span><Key size={11} /> Personal API Key (Optional)</span>
+                                    {gemmaApiKey.trim() && (
+                                      <button
+                                        type="button"
+                                        className="gemma-key-clear"
+                                        onClick={() => handleGemmaApiKeyChange('')}
+                                        title="Clear saved Gemma API key"
+                                      >
+                                        Clear
+                                      </button>
+                                    )}
+                                  </div>
+                                  <input
+                                    type="password"
+                                    className="gemma-key-input"
+                                    value={gemmaApiKey}
+                                    onChange={(e) => handleGemmaApiKeyChange(e.target.value)}
+                                    placeholder="Paste Google AI Studio (AIza...) or OpenRouter key"
+                                    autoComplete="off"
+                                  />
+                                  <div className="gemma-key-hint">
+                                    Avoids shared OpenRouter free-tier rate limits. Stored locally in browser only.
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           );
                         })}

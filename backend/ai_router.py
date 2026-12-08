@@ -36,7 +36,7 @@ def build_gemma_status() -> Dict[str, Any]:
         os.getenv("OPENROUTER_API_KEY")
         or any(os.getenv(f"OPENROUTER_API_KEY_{i}") for i in range(1, 10))
     )
-    default_model = "gemma-3-27b-it" if has_google_key else "google/gemma-4-31b-it:free"
+    default_model = "gemma-4-31b-it" if has_google_key else "google/gemma-4-31b-it:free"
     return {
         "configured": has_google_key or has_openrouter_key,
         "direct_google_key": has_google_key,
@@ -231,7 +231,14 @@ def iter_ai_response(
             "total_tokens": p_tok + c_tok,
         })
 
-    def _iter_openai_compatible(provider: str, target_model: Optional[str] = None, user_key: Optional[str] = None, strict: bool = False, extra_models: Optional[List[str]] = None):
+    def _iter_openai_compatible(
+        provider: str,
+        target_model: Optional[str] = None,
+        user_key: Optional[str] = None,
+        strict: bool = False,
+        extra_models: Optional[List[str]] = None,
+        only_target_models: bool = False,
+    ):
         norm_provider = (provider or "openrouter").strip().lower()
         if norm_provider == "groq":
             keys = _collect_api_keys("GROQ_API_KEY", "GROQ_API_KEY", user_key)
@@ -243,7 +250,6 @@ def iter_ai_response(
             default_models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
             url = "https://api.groq.com/openai/v1/chat/completions"
             timeout_val = (10, 45) if stream else 30
-            retry_break_codes = (429, 401, 403)
             include_configured_on_target = True
         elif norm_provider in ("gemini", "google", "gemma"):
             norm_provider = "gemini"
@@ -255,13 +261,12 @@ def iter_ai_response(
                 if strict:
                     raise Exception("No Google AI Studio (GEMINI_API_KEY) configured. Please provide a Gemini/Gemma API Key or use OpenRouter.")
                 return
-            configured_model = os.getenv("GEMMA_MODEL", os.getenv("GEMINI_MODEL", "gemma-3-27b-it")).strip()
+            configured_model = os.getenv("GEMMA_MODEL", os.getenv("GEMINI_MODEL", "gemma-4-31b-it")).strip()
             if "/" in configured_model:
-                configured_model = "gemma-3-27b-it"
-            default_models = ["gemma-3-27b-it", "gemma-3-12b-it", "gemini-2.5-flash"]
+                configured_model = "gemma-4-31b-it"
+            default_models = ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemma-3-27b-it", "gemma-3-12b-it"]
             url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
             timeout_val = (10, 55) if stream else 35
-            retry_break_codes = (429, 401, 403)
             include_configured_on_target = True
         else:
             norm_provider = "openrouter"
@@ -279,11 +284,12 @@ def iter_ai_response(
             ]
             url = "https://openrouter.ai/api/v1/chat/completions"
             timeout_val = (10, 55) if stream else 35
-            retry_break_codes = (429, 402, 401)
             include_configured_on_target = False
 
         if strict and target_model:
             models_to_try = [target_model]
+        elif only_target_models and target_model:
+            models_to_try = [target_model] + (extra_models or [])
         elif target_model:
             models_to_try = (
                 [target_model]
@@ -307,7 +313,7 @@ def iter_ai_response(
                     "HTTP-Referer": "https://engibot.pages.dev",
                     "X-Title": "EngiBot AI Assistant",
                 }
-            for model_name in unique_models:
+            for model_idx, model_name in enumerate(unique_models):
                 emitted_any = False
                 try:
                     payload = {
@@ -321,7 +327,7 @@ def iter_ai_response(
                     t_start = time.perf_counter()
                     res = requests.post(url, headers=headers, json=payload, timeout=timeout_val, stream=stream)
                     if res.status_code != 200:
-                        last_error = f"{norm_provider.upper()} {model_name} HTTP {res.status_code}: {res.text[:140]}"
+                        last_error = f"{norm_provider.upper()} {model_name} HTTP {res.status_code}: {res.text[:160]}"
                         print(f"[{norm_provider.upper()} WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
                         if strict:
                             err_msg = res.text[:200]
@@ -332,8 +338,17 @@ def iter_ai_response(
                             except Exception:
                                 pass
                             raise Exception(f"HTTP {res.status_code}: {err_msg}")
-                        if res.status_code in retry_break_codes:
+                        if res.status_code in (401, 403):
                             break
+                        if res.status_code == 429:
+                            # On OpenRouter, 429 on `:free` upstream is per-model; try remaining candidate models before rotating key.
+                            if norm_provider == "groq":
+                                break
+                            continue
+                        if res.status_code == 402:
+                            has_free_remaining = any(":free" in m for m in unique_models[model_idx + 1:])
+                            if not has_free_remaining:
+                                break
                         continue
 
                     label = _format_provider_label(norm_provider, model_name)
@@ -398,6 +413,141 @@ def iter_ai_response(
                 raise Exception(f"{norm_provider.capitalize()} execution failed: {last_error}")
             raise Exception(f"{norm_provider.capitalize()} attempts failed: {last_error}")
 
+    def _iter_google_native(target_models: Optional[List[str]] = None, user_key: Optional[str] = None, strict: bool = False):
+        """Query Google AI Studio native REST endpoints (:generateContent / :streamGenerateContent),
+        folding system instructions for Gemma models so developer-instruction errors never occur."""
+        keys = _collect_api_keys("GEMINI_API_KEY", "GEMINI_API_KEY", user_key)
+        for gk in _collect_api_keys("GOOGLE_API_KEY", "GOOGLE_API_KEY", None):
+            if gk not in keys:
+                keys.append(gk)
+        if not keys:
+            if strict:
+                raise Exception("No Google AI Studio (GEMINI_API_KEY) configured. Paste a free AIza... key or use OpenRouter.")
+            return
+
+        configured_model = os.getenv("GEMMA_MODEL", os.getenv("GEMINI_MODEL", "")).strip()
+        default_gemma_models = ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemma-3-27b-it", "gemma-3-12b-it"]
+        models_to_try = list(dict.fromkeys([
+            m.replace("models/", "") for m in (
+                (target_models if target_models else ([configured_model] if configured_model and "/" not in configured_model else []) + default_gemma_models)
+            ) if m
+        ]))
+        base_turns = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=False)
+
+        last_error = None
+        for key in keys:
+            headers = {"x-goog-api-key": key, "Content-Type": "application/json", "User-Agent": "EngiBot/1.0"}
+            for model_name in models_to_try:
+                emitted_any = False
+                is_gemma = "gemma" in model_name.lower()
+                contents = []
+                sys_text = (system_instruction or "").strip()
+                sys_injected = False
+                for turn in base_turns:
+                    g_role = "model" if turn["role"] == "assistant" else "user"
+                    txt = turn["content"]
+                    if is_gemma and sys_text and not sys_injected and g_role == "user":
+                        txt = f"[System Instructions]\n{sys_text}\n\n[User Query]\n{txt}"
+                        sys_injected = True
+                    contents.append({"role": g_role, "parts": [{"text": txt}]})
+                if is_gemma and sys_text and not sys_injected:
+                    contents.insert(0, {"role": "user", "parts": [{"text": f"[System Instructions]\n{sys_text}"}]})
+
+                payload: Dict[str, Any] = {
+                    "contents": contents,
+                    "generationConfig": {
+                        "temperature": runtime_temp,
+                        "topP": runtime_top_p,
+                        "maxOutputTokens": runtime_max_tokens,
+                    },
+                }
+                if not is_gemma and sys_text:
+                    payload["systemInstruction"] = {"parts": [{"text": sys_text}]}
+
+                action = "streamGenerateContent?alt=sse" if stream else "generateContent"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:{action}"
+                try:
+                    t_start = time.perf_counter()
+                    res = requests.post(url, headers=headers, json=payload, timeout=(10, 55) if stream else 35, stream=stream)
+                    if res.status_code != 200:
+                        last_error = f"GEMINI {model_name} HTTP {res.status_code}: {res.text[:160]}"
+                        print(f"[GEMINI WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
+                        if res.status_code in (401, 403):
+                            break
+                        continue
+
+                    label = _format_provider_label("gemini", model_name)
+                    if not stream:
+                        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                        result = res.json()
+                        cands = result.get("candidates") or []
+                        if cands:
+                            parts = cands[0].get("content", {}).get("parts") or []
+                            content_out = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+                            um = result.get("usageMetadata") or {}
+                            usage_obj = {
+                                "prompt_tokens": um.get("promptTokenCount") or 0,
+                                "completion_tokens": um.get("candidatesTokenCount") or 0,
+                            }
+                            if content_out:
+                                _record_meta("gemini", model_name, elapsed_ms, usage_obj, base_turns, content_out)
+                                yield ("delta", content_out)
+                                yield ("done", content_out, label, dict(last_meta))
+                                return
+                        continue
+
+                    collected = []
+                    usage_obj = None
+                    for raw_line in res.iter_lines(decode_unicode=True):
+                        if not raw_line:
+                            continue
+                        line = raw_line.strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk_json = json.loads(data_str)
+                        except Exception:
+                            continue
+                        um = chunk_json.get("usageMetadata")
+                        if isinstance(um, dict):
+                            usage_obj = {
+                                "prompt_tokens": um.get("promptTokenCount") or 0,
+                                "completion_tokens": um.get("candidatesTokenCount") or 0,
+                            }
+                        cands = chunk_json.get("candidates") or []
+                        if cands:
+                            parts = cands[0].get("content", {}).get("parts") or []
+                            for part in parts:
+                                if part.get("thought"):
+                                    continue
+                                delta_text = part.get("text")
+                                if delta_text:
+                                    emitted_any = True
+                                    collected.append(delta_text)
+                                    yield ("delta", delta_text)
+
+                    full_text = "".join(collected)
+                    if full_text:
+                        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                        _record_meta("gemini", model_name, elapsed_ms, usage_obj, base_turns, full_text)
+                        yield ("done", full_text, label, dict(last_meta))
+                        return
+                except Exception as e:
+                    if emitted_any:
+                        full_text = "".join(collected) if "collected" in locals() else ""
+                        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+                        _record_meta("gemini", model_name, elapsed_ms, None, base_turns, full_text)
+                        yield ("done", full_text, _format_provider_label("gemini", model_name), dict(last_meta))
+                        return
+                    last_error = str(e)
+                    print(f"[GEMINI EXCEPTION] {model_name}: {e}. Trying next...")
+
+        if last_error:
+            raise Exception(f"Google Gemma/Gemini API failed: {last_error}")
+
     def _iter_claude():
         claude_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         if not claude_key:
@@ -460,13 +610,14 @@ def iter_ai_response(
             _record_meta("claude", claude_model, elapsed_ms, usage_obj, claude_messages, full_text)
             yield ("done", full_text, f"Claude ({claude_model})", dict(last_meta))
 
-    def _iter_ollama():
-        if not ollama_model:
+    def _iter_ollama(target_model_override: Optional[str] = None):
+        chosen_ollama_model = (target_model_override or ollama_model).strip()
+        if not chosen_ollama_model:
             return
         ollama_messages = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=True)
         ollama_temp = float(os.getenv("OLLAMA_TEMPERATURE", str(runtime_temp)))
         payload = {
-            "model": ollama_model,
+            "model": chosen_ollama_model,
             "messages": ollama_messages,
             "stream": stream,
             "options": {"temperature": ollama_temp, "top_p": runtime_top_p, "num_predict": runtime_max_tokens},
@@ -481,9 +632,9 @@ def iter_ai_response(
             result = res.json()
             content_out = result.get("message", {}).get("content", "")
             usage_obj = {"prompt_tokens": result.get("prompt_eval_count") or 0, "completion_tokens": result.get("eval_count") or 0}
-            _record_meta("ollama", ollama_model, elapsed_ms, usage_obj, ollama_messages, content_out)
+            _record_meta("ollama", chosen_ollama_model, elapsed_ms, usage_obj, ollama_messages, content_out)
             yield ("delta", content_out)
-            yield ("done", content_out, f"Local Ollama ({ollama_model})", dict(last_meta))
+            yield ("done", content_out, f"Local Ollama ({chosen_ollama_model})", dict(last_meta))
             return
 
         collected = []
@@ -506,8 +657,8 @@ def iter_ai_response(
         full_text = "".join(collected)
         if full_text:
             elapsed_ms = int((time.perf_counter() - t_start) * 1000)
-            _record_meta("ollama", ollama_model, elapsed_ms, usage_obj, ollama_messages, full_text)
-            yield ("done", full_text, f"Local Ollama ({ollama_model})", dict(last_meta))
+            _record_meta("ollama", chosen_ollama_model, elapsed_ms, usage_obj, ollama_messages, full_text)
+            yield ("done", full_text, f"Local Ollama ({chosen_ollama_model})", dict(last_meta))
 
     def _iter_bedrock():
         aws_access_key = os.getenv("AWS_ACCESS_KEY_ID", "").strip()
@@ -589,7 +740,12 @@ def iter_ai_response(
             else:
                 target_provider = "openrouter"
         try:
-            for ev in _iter_openai_compatible(target_provider, target_model=target_model, user_key=custom_api_key, strict=True):
+            attempt_iter = (
+                _iter_google_native([target_model], user_key=custom_api_key, strict=True)
+                if target_provider == "gemini"
+                else _iter_openai_compatible(target_provider, target_model=target_model, user_key=custom_api_key, strict=True)
+            )
+            for ev in attempt_iter:
                 if ev[0] == "done":
                     yield ("done", ev[1], f"Custom ({target_model})", ev[3])
                 else:
@@ -622,18 +778,78 @@ def iter_ai_response(
         ]
     elif pref in ("gemma", "gemma-edge", "edge-gemma", "gemma-3", "gemma-4", "gemini"):
         gemma_env_model = os.getenv("GEMMA_MODEL", "").strip()
-        gemma_direct_target = gemma_env_model if (gemma_env_model and "/" not in gemma_env_model) else "gemma-3-27b-it"
-        gemma_or_primary = gemma_env_model if (gemma_env_model and "/" in gemma_env_model) else "google/gemma-4-31b-it:free"
-        gemma_or_backups = ["google/gemma-4-26b-a4b-it:free", "google/gemma-3-27b-it:free"]
-        has_google_user_key = bool(custom_api_key and custom_api_key.strip().startswith("AIza"))
-        google_user_key = custom_api_key.strip() if has_google_user_key else None
-        openrouter_user_key = None if has_google_user_key else custom_api_key
-        if has_google_user_key or os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip():
-            attempts.append(lambda: _iter_openai_compatible("gemini", gemma_direct_target, google_user_key))
-        attempts.extend([
-            lambda: _iter_openai_compatible("openrouter", gemma_or_primary, openrouter_user_key, extra_models=gemma_or_backups),
-            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", openrouter_user_key),
-        ])
+        google_models = ([gemma_env_model] if (gemma_env_model and "/" not in gemma_env_model) else []) + [
+            "gemma-4-31b-it",
+            "gemma-4-26b-a4b-it",
+            "gemma-3-27b-it",
+            "gemma-3-12b-it",
+        ]
+        or_primary = gemma_env_model if (gemma_env_model and "/" in gemma_env_model) else "google/gemma-4-31b-it:free"
+        or_backups = ["google/gemma-4-26b-a4b-it:free"]
+
+        raw_user_key = (custom_api_key or "").strip()
+        has_google_user_key = raw_user_key.startswith("AIza")
+        google_user_key = raw_user_key if has_google_user_key else None
+        openrouter_user_key = None if has_google_user_key else (raw_user_key or None)
+        has_google_env_key = bool(os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip())
+
+        gemma_attempts = []
+        if has_google_user_key or has_google_env_key:
+            gemma_attempts.append(lambda: _iter_google_native(google_models, user_key=google_user_key))
+        gemma_attempts.append(
+            lambda: _iter_openai_compatible(
+                "openrouter",
+                or_primary,
+                openrouter_user_key,
+                extra_models=or_backups,
+                only_target_models=True,
+            )
+        )
+
+        # Also probe local Ollama for any pulled Gemma model if Ollama is running
+        try:
+            probe_url = ollama_base_url.replace("://localhost", "://127.0.0.1")
+            tags_res = requests.get(f"{probe_url}/api/tags", timeout=0.4)
+            if tags_res.status_code == 200:
+                installed = [m.get("name", "") for m in tags_res.json().get("models", [])]
+                local_gemma = next((m for m in installed if "gemma" in m.lower()), None)
+                if local_gemma:
+                    gemma_attempts.append(lambda lg=local_gemma: _iter_ollama(target_model_override=lg))
+        except Exception:
+            pass
+
+        gemma_errors: List[str] = []
+        for attempt_fn in gemma_attempts:
+            emitted_in_attempt = False
+            try:
+                for ev in attempt_fn():
+                    if ev[0] == "delta":
+                        emitted_in_attempt = True
+                        yield ev
+                    elif ev[0] == "done":
+                        yield ev
+                        return
+            except Exception as exc:
+                if emitted_in_attempt:
+                    raise
+                gemma_errors.append(str(exc))
+                print(f"[GEMMA ROUTER] Attempt failed ({exc}). Trying next Gemma backend...")
+                continue
+
+        # Strictly avoid silently switching to Groq 120B when user explicitly selected Gemma 4
+        err_summary = gemma_errors[-1] if gemma_errors else "No Google AI Studio or OpenRouter API key configured for Gemma."
+        gemma_notice = (
+            "⚠️ **Google Gemma 4 (Edge Core) Upstream Temporarily Unavailable**\n\n"
+            f"EngiBot did **not** fall back to another model because you explicitly selected **Google Gemma 4 (Edge Core)**.\n\n"
+            f"**Reason**: `{err_summary}`\n\n"
+            "**How to run Google Gemma 4 right now (free dedicated quota):**\n"
+            "1. Create a free API key at **Google AI Studio** (`https://aistudio.google.com/apikey`).\n"
+            "2. Open the **Google Gemma 4 (Edge Core)** selector and paste your `AIza...` key into **Gemma API Key** (or add `GEMINI_API_KEY` to `backend/.env` / Render).\n"
+            "3. Or switch to **Auto (Smart Route)** / **Groq 120B Flagship** for immediate cloud responses."
+        )
+        yield ("delta", gemma_notice)
+        yield ("done", gemma_notice, "Notice (Google Gemma 4 Edge Core)", dict(last_meta))
+        return
     elif pref in ("nemotron-omni", "nemotron-30b", "omni"):
         attempts = [
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),

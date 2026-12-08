@@ -87,6 +87,7 @@ export default function App() {
   const palette = useMemo(() => getPalette(isDark), [isDark]);
 
   const [selectedModel, setSelectedModel] = useState('auto');
+  const [gemmaApiKey, setGemmaApiKey] = useState('');
   const [activeDiscipline, setActiveDiscipline] = useState(DISCIPLINES[0]);
   const [mode, setMode] = useState('learn');
   const [platformConfig, setPlatformConfig] = useState({
@@ -180,15 +181,17 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [storedTheme, storedModel, storedMode, storedUser] = await Promise.all([
+        const [storedTheme, storedModel, storedGemmaKey, storedMode, storedUser] = await Promise.all([
           AsyncStorage.getItem('engibot_theme'),
           AsyncStorage.getItem('engibot_selected_model'),
+          AsyncStorage.getItem('engibot_gemma_api_key'),
           AsyncStorage.getItem('engibot_mode'),
           AsyncStorage.getItem('chat_user'),
         ]);
 
         if (storedTheme) setTheme(storedTheme);
         if (storedModel) setSelectedModel(storedModel);
+        if (storedGemmaKey) setGemmaApiKey(storedGemmaKey);
         if (storedMode) setMode(storedMode);
         if (storedUser) {
           const parsed = JSON.parse(storedUser);
@@ -499,6 +502,13 @@ export default function App() {
   };
 
   const isExamPrepAvailable = mode !== 'work' && user?.preferred_mode !== 'work';
+
+  const handleChangeGemmaApiKey = async (val) => {
+    setGemmaApiKey(val);
+    const clean = (val || '').trim();
+    if (clean) await AsyncStorage.setItem('engibot_gemma_api_key', clean);
+    else await AsyncStorage.removeItem('engibot_gemma_api_key');
+  };
 
   const handleSelectModel = async (modelId) => {
     setSelectedModel(modelId);
@@ -909,6 +919,9 @@ export default function App() {
       mode,
       language: 'en',
       model_provider: selectedModel,
+      ...(selectedModel === 'gemma' && gemmaApiKey.trim()
+        ? { custom_api_key: gemmaApiKey.trim() }
+        : {}),
       attachment_url: fileUrl,
       attachment_type: fileType,
       file_name: fileName,
@@ -1581,6 +1594,8 @@ export default function App() {
         isDark={isDark}
         selectedModel={selectedModel}
         onSelectModel={handleSelectModel}
+        gemmaApiKey={gemmaApiKey}
+        onChangeGemmaApiKey={handleChangeGemmaApiKey}
       />
 
       <ToolsSheetModal
