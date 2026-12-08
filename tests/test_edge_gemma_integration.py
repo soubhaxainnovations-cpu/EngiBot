@@ -335,6 +335,15 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
         self.assertEqual(ev_notice[-1][2], "Notice (Google Gemma 4 Edge Core)")
         self.assertIn("HF_TOKEN", ev_notice[-1][1])
         self.assertIn("User location is not supported", ev_notice[-1][1])
+        self.assertNotIn('"metadata":{"raw"', ev_notice[-1][1])
+
+        summary = ai_router._format_gemma_error_summary([
+            "Google AI Studio blocked this server's region (HTTP 400: User location is not supported).",
+            'Openrouter attempts failed: OPENROUTER google/gemma-4-26b-a4b-it:free HTTP 429: {"error":{"metadata":{"raw":"rate-limited"}}}',
+        ])
+        self.assertIn("HTTP 400: User location is not supported", summary)
+        self.assertIn("HTTP 429", summary)
+        self.assertNotIn('"metadata"', summary)
 
     def test_model_status_and_admin_config_include_gemma(self):
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-dummy", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):

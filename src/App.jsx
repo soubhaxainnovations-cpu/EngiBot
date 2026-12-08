@@ -224,6 +224,7 @@ function App() {
   const [showGemmaKey, setShowGemmaKey] = useState(false)
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false)
   const modelDropdownRef = useRef(null)
+  const gemmaKeyInputRef = useRef(null)
 
   const handleGemmaApiKeyChange = (val) => {
     setGemmaApiKey(val)
@@ -2694,10 +2695,12 @@ function App() {
     setAuthAlert(null)
   }
 
-  const handleSendMessage = async (e) => {
+  const handleSendMessage = async (e, options = {}) => {
     e?.preventDefault()
+    const overridePrompt = typeof options?.overridePrompt === 'string' ? options.overridePrompt.trim() : ''
+    const effectiveModel = typeof options?.overrideModel === 'string' && options.overrideModel ? options.overrideModel : selectedModel
 
-    if ((!input.trim() && !selectedFile) || isLoading || isUploading) {
+    if ((!input.trim() && !selectedFile && !overridePrompt) || isLoading || isUploading) {
       return
     }
 
@@ -2712,7 +2715,7 @@ function App() {
     let fileSize = null
     let fileText = null
 
-    if (selectedFile) {
+    if (selectedFile && !overridePrompt) {
       setIsUploading(true)
       try {
         const uploadRes = await fetch(`${API_BASE}/api/upload`, {
@@ -2746,7 +2749,7 @@ function App() {
       }
     }
 
-    const sentMessage = input.trim() || (selectedFile ? `Shared ${selectedFile.type}: ${selectedFile.name}` : '')
+    const sentMessage = overridePrompt || input.trim() || (selectedFile ? `Shared ${selectedFile.type}: ${selectedFile.name}` : '')
     const userMessage = {
       role: 'user',
       content: sentMessage,
@@ -2771,8 +2774,10 @@ function App() {
     streamAbortRef.current = abortController
 
     setMessages(prev => [...prev, userMessage, aiPlaceholder])
-    setInput('')
-    setSelectedFile(null)
+    if (!overridePrompt) {
+      setInput('')
+      setSelectedFile(null)
+    }
     setIsLoading(true)
     setTimeout(() => scrollToBottom('smooth'), 40)
 
@@ -2789,8 +2794,8 @@ function App() {
       file_name: fileName,
       file_size: fileSize,
       file_text: fileText,
-      model_provider: selectedModel,
-      ...(selectedModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
+      model_provider: effectiveModel,
+      ...(effectiveModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
         ? { custom_api_key: gemmaApiKey.trim() }
         : {}),
     }
@@ -2965,7 +2970,7 @@ function App() {
         processSseChunk(decoder.decode() + '\n\n')
       }
 
-      if (selectedModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
+      if (effectiveModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
         const direct = await callGoogleGemmaDirect({
           apiKey: gemmaApiKey,
           prompt: sentMessage,
@@ -6631,6 +6636,56 @@ function App() {
                       )}
                     </div>
                   )}
+
+                  {msg.role === 'ai' && !msg.isStreaming && (msg.model_used || '').startsWith('Notice (Google Gemma 4') && (() => {
+                    const prevUserPrompt = messages.slice(0, index).reverse().find(m => m.role === 'user')?.content || '';
+                    return (
+                      <div className="gemma-notice-actions">
+                        <button
+                          type="button"
+                          className="gemma-recovery-btn primary"
+                          onClick={() => {
+                            setIsModelDropdownOpen(true);
+                            setTimeout(() => {
+                              gemmaKeyInputRef.current?.scrollIntoView({ block: 'nearest' });
+                              gemmaKeyInputRef.current?.focus();
+                            }, 60);
+                          }}
+                        >
+                          <Key size={13} />
+                          <span>Paste Personal API Key</span>
+                        </button>
+                        {prevUserPrompt && (
+                          <>
+                            <button
+                              type="button"
+                              className="gemma-recovery-btn"
+                              disabled={isLoading}
+                              onClick={() => {
+                                handleSelectModel('auto');
+                                handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'auto' });
+                              }}
+                            >
+                              <Zap size={13} />
+                              <span>Retry with Auto Smart-Route</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="gemma-recovery-btn"
+                              disabled={isLoading}
+                              onClick={() => {
+                                handleSelectModel('groq');
+                                handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'groq' });
+                              }}
+                            >
+                              <Cpu size={13} />
+                              <span>Retry with Groq 120B</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             ))
@@ -6868,6 +6923,7 @@ function App() {
                                       </div>
                                     </div>
                                     <input
+                                      ref={gemmaKeyInputRef}
                                       type="text"
                                       name="engibot-byok-api-key"
                                       data-lpignore="true"

@@ -5,9 +5,13 @@ Zero database dependency so it runs cleanly in both production FastAPI and unit-
 from typing import Any, Dict, List, Optional
 import json
 import os
+import socket
 import time
 import boto3
 import requests
+from requests.adapters import HTTPAdapter
+import urllib3
+from urllib3.poolmanager import PoolManager
 
 
 ADMIN_CONFIG_MODELS = [
@@ -157,6 +161,61 @@ def _build_normalized_chat_messages(system_instruction: str, history_messages: l
 def _is_google_api_key(key: Optional[str]) -> bool:
     clean = (key or "").strip()
     return clean.startswith(("AIza", "AQ."))
+
+
+class _IPv4HTTPSConnection(urllib3.connection.HTTPSConnection):
+    """Forces IPv4 DNS resolution so container IPv6 ranges don't trigger Google GeoIP blocks."""
+
+    def _new_conn(self) -> socket.socket:
+        addrs = socket.getaddrinfo(self._dns_host, self.port, socket.AF_INET, socket.SOCK_STREAM)
+        last_err: Optional[Exception] = None
+        for _, _, _, _, sockaddr in addrs:
+            try:
+                sock = socket.create_connection((sockaddr[0], sockaddr[1]), self.timeout, source_address=self.source_address)
+                if self.socket_options:
+                    for opt in self.socket_options:
+                        sock.setsockopt(*opt)
+                return sock
+            except OSError as exc:
+                last_err = exc
+        raise urllib3.exceptions.NewConnectionError(self, f"IPv4 connection failed: {last_err}")
+
+
+class _IPv4HTTPSConnectionPool(urllib3.connectionpool.HTTPSConnectionPool):
+    ConnectionCls = _IPv4HTTPSConnection
+
+
+class _IPv4HTTPAdapter(HTTPAdapter):
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        self._pool_connections = connections
+        self._pool_maxsize = maxsize
+        self._pool_block = block
+        self.poolmanager = PoolManager(num_pools=connections, maxsize=maxsize, block=block, **pool_kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            **self.poolmanager.pool_classes_by_scheme,
+            "https": _IPv4HTTPSConnectionPool,
+        }
+
+
+def _post_google_ipv4(url: str, headers: dict, payload: dict, timeout: Any, stream: bool):
+    session = requests.Session()
+    session.mount("https://", _IPv4HTTPAdapter())
+    return session.post(url, headers=headers, json=payload, timeout=timeout, stream=stream)
+
+
+def _format_gemma_error_summary(gemma_errors: List[str]) -> str:
+    if not gemma_errors:
+        return "No Google, Hugging Face, NVIDIA, or OpenRouter API key configured for Gemma."
+    cleaned: List[str] = []
+    for err in dict.fromkeys(gemma_errors):
+        low = err.lower()
+        if "user location is not supported" in low:
+            cleaned.append("Google AI Studio blocked this server's region (HTTP 400: User location is not supported).")
+        elif "429" in low or "rate-limit" in low or "rate limited" in low:
+            cleaned.append("OpenRouter free Gemma pool is temporarily rate-limited upstream (HTTP 429).")
+        else:
+            cleaned.append(err)
+    return " | ".join(cleaned)
 
 
 def _format_provider_label(provider: str, model_name: str) -> str:
@@ -519,9 +578,21 @@ def iter_ai_response(
                 google_base_url = (os.getenv("GEMINI_API_BASE_URL") or "").strip().rstrip("/") or "https://generativelanguage.googleapis.com"
                 action = "streamGenerateContent?alt=sse" if stream else "generateContent"
                 url = f"{google_base_url}/v1beta/models/{model_name}:{action}"
+                req_timeout = (6, 10) if stream else (6, 12)
                 try:
                     t_start = time.perf_counter()
-                    res = requests.post(url, headers=headers, json=payload, timeout=(8, 15) if stream else (8, 20), stream=stream)
+                    res = requests.post(url, headers=headers, json=payload, timeout=req_timeout, stream=stream)
+                    if (
+                        res.status_code == 400
+                        and "user location is not supported" in (res.text or "").lower()
+                        and "generativelanguage.googleapis.com" in url
+                        and getattr(requests.post, "__module__", "") == "requests.api"
+                    ):
+                        try:
+                            res_v4 = _post_google_ipv4(url, headers, payload, req_timeout, stream)
+                            res = res_v4
+                        except Exception:
+                            pass
                     if res.status_code != 200:
                         last_error = f"GEMINI {model_name} HTTP {res.status_code}: {res.text[:180]}"
                         print(f"[GEMINI WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
@@ -927,20 +998,19 @@ def iter_ai_response(
                 continue
 
         # Strictly avoid silently switching to Groq 120B when user explicitly selected Gemma 4
-        err_summary = " | ".join(dict.fromkeys(gemma_errors)) if gemma_errors else "No Google, Hugging Face, NVIDIA, or OpenRouter API key configured for Gemma."
+        err_summary = _format_gemma_error_summary(gemma_errors)
         region_hint = (
-            "0. **Why Render blocked Google (`User location is not supported`)**: Your Render service datacenter IP is outside Google's direct AI Studio free-tier region. Fix this on Render by adding **`HF_TOKEN`** (free Hugging Face token at `huggingface.co/settings/tokens`) or **`NVIDIA_API_KEY`**, adding extra **`OPENROUTER_API_KEY_2`** keys, or deploying Render in **US Oregon (`region: oregon`)**.\n"
+            "- **For Site Owners (fix for all users):** Render's server region/IP was blocked by Google (`User location is not supported`). Add a free **`HF_TOKEN`** (`huggingface.co/settings/tokens`) or **`NVIDIA_API_KEY`** in Render → Environment, or move Render to **Oregon (`region: oregon`)**.\n"
             if google_location_blocked else ""
         )
         gemma_notice = (
             "⚠️ **Google Gemma 4 (Edge Core) Upstream Temporarily Unavailable**\n\n"
             f"EngiBot did **not** fall back to another model because you explicitly selected **Google Gemma 4 (Edge Core)**.\n\n"
-            f"**Reason**: `{err_summary}`\n\n"
-            "**How to run Google Gemma 4 right now:**\n"
+            f"**Reason:** {err_summary}\n\n"
+            "**How to run right now:**\n"
             f"{region_hint}"
-            "1. Create a free token at **Hugging Face** (`https://huggingface.co/settings/tokens`, `hf_...`) or key at **Google AI Studio** (`https://aistudio.google.com/apikey`).\n"
-            "2. Paste your `hf_...`, `nvapi-...`, `AIza...`, `AQ...`, or personal `sk-or-...` key into **Personal API Key** under **Google Gemma 4 (Edge Core)** (or set `HF_TOKEN` / `NVIDIA_API_KEY` / `GEMINI_API_KEY` on Render).\n"
-            "3. Or switch to **Auto (Smart Route)** / **Groq 120B Flagship** for immediate cloud responses."
+            "- **In Browser (instant):** Click **Paste Personal API Key** below and paste your `AIza...` / `AQ....` Google AI Studio key (`https://aistudio.google.com/apikey`) or `hf_...` Hugging Face token (`https://huggingface.co/settings/tokens`).\n"
+            "- **Or use another model:** Click **Retry with Auto Smart-Route** or **Retry with Groq 120B** below for an immediate answer."
         )
         yield ("delta", gemma_notice)
         yield ("done", gemma_notice, "Notice (Google Gemma 4 Edge Core)", dict(last_meta))

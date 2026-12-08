@@ -851,7 +851,7 @@ export default function App() {
     }, 80);
   };
 
-  const handleSendMessage = async (customText = null, overrideDiscipline = null) => {
+  const handleSendMessage = async (customText = null, overrideDiscipline = null, overrideModel = null) => {
     const textToSend = typeof customText === 'string' ? customText : inputMessage;
     const text =
       textToSend.trim() ||
@@ -859,6 +859,7 @@ export default function App() {
     if ((!text && !selectedAttachment) || isChatLoading || isUploading) return;
 
     const targetDiscipline = overrideDiscipline || activeDiscipline;
+    const effectiveModel = typeof overrideModel === 'string' && overrideModel ? overrideModel : selectedModel;
 
     let fileUrl = null;
     let fileName = null;
@@ -928,8 +929,8 @@ export default function App() {
       system_instruction: '',
       mode,
       language: 'en',
-      model_provider: selectedModel,
-      ...(selectedModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
+      model_provider: effectiveModel,
+      ...(effectiveModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
         ? { custom_api_key: gemmaApiKey.trim() }
         : {}),
       attachment_url: fileUrl,
@@ -1032,7 +1033,7 @@ export default function App() {
         targetText = data.response || '';
       }
 
-      if (!wasAborted && selectedModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
+      if (!wasAborted && effectiveModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
         const direct = await callGoogleGemmaDirect({
           apiKey: gemmaApiKey,
           prompt: text,
@@ -1493,6 +1494,41 @@ export default function App() {
                         >
                           <Ionicons name="reload-outline" size={16} color={palette.textSecondary} />
                         </TouchableOpacity>
+                      )}
+                    </View>
+                  )}
+                  {!item.isStreaming && String(modelLabel || '').startsWith('Notice (Google Gemma 4') && (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                      <TouchableOpacity
+                        style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.primary, borderColor: palette.primary }]}
+                        onPress={() => setModelPickerVisible(true)}
+                      >
+                        <Ionicons name="key-outline" size={14} color="#ffffff" />
+                        <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>Enter API Key</Text>
+                      </TouchableOpacity>
+                      {Boolean(previousUserMsg) && (
+                        <>
+                          <TouchableOpacity
+                            style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.surface, borderColor: palette.border }]}
+                            onPress={() => {
+                              handleSelectModel('auto');
+                              handleSendMessage(previousUserMsg, null, 'auto');
+                            }}
+                          >
+                            <Ionicons name="flash-outline" size={14} color={palette.accent} />
+                            <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>Retry Auto</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.surface, borderColor: palette.border }]}
+                            onPress={() => {
+                              handleSelectModel('groq');
+                              handleSendMessage(previousUserMsg, null, 'groq');
+                            }}
+                          >
+                            <Ionicons name="rocket-outline" size={14} color={palette.textPrimary} />
+                            <Text style={{ color: palette.textPrimary, fontSize: 12, fontWeight: '700' }}>Retry Groq 120B</Text>
+                          </TouchableOpacity>
+                        </>
                       )}
                     </View>
                   )}

@@ -784,6 +784,51 @@
   line-height: 1.25;
 }
 
+.gemma-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.gemma-recovery-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.gemma-recovery-btn:hover:not(:disabled) {
+  border-color: #0284c7;
+  color: #0369a1;
+  background: #f0f9ff;
+}
+
+.gemma-recovery-btn.primary {
+  background: #0284c7;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.gemma-recovery-btn.primary:hover:not(:disabled) {
+  background: #0369a1;
+  border-color: #0369a1;
+  color: #ffffff;
+}
+
+.gemma-recovery-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 /* Chatbox toolbar model pill (Claude style right beside input) */
 .chatbox-model-pill {
   display: inline-flex;
