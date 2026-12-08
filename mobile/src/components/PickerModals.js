@@ -60,7 +60,7 @@ export function ModelPickerModal({
                     <View style={[styles.keyBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
                       <View style={styles.keyHeader}>
                         <Text style={[styles.keyLabel, { color: '#0284c7' }]}>
-                          Optional Gemma API Key (Google AI Studio / OpenRouter)
+                          Optional Gemma API Key (HF / NVIDIA / Google / OpenRouter)
                         </Text>
                         {Boolean(gemmaApiKey && gemmaApiKey.trim()) && (
                           <TouchableOpacity onPress={() => onChangeGemmaApiKey('')}>
@@ -71,7 +71,7 @@ export function ModelPickerModal({
                       <TextInput
                         value={gemmaApiKey}
                         onChangeText={onChangeGemmaApiKey}
-                        placeholder="Paste Google (AIza... / AQ...) or OpenRouter key"
+                        placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-... key"
                         placeholderTextColor={palette.textMuted}
                         secureTextEntry
                         autoCapitalize="none"

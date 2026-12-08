@@ -5,6 +5,7 @@ services:
   - type: web
     name: engibot-backend
     runtime: python
+    region: oregon
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
@@ -41,10 +42,18 @@ services:
         value: openai/gpt-oss-120b
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: OPENROUTER_API_KEY_2
+        sync: false
+      - key: HF_TOKEN
+        sync: false # Free Hugging Face token (no Google region blocks) for Gemma 4/3
+      - key: NVIDIA_API_KEY
+        sync: false # Optional NVIDIA NIM key for hosted Gemma 3
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_API_BASE_URL
+        sync: false # Optional proxy base URL if Render server region is geo-blocked by Google AI Studio
       - key: GEMMA_MODEL
-        value: gemma-3-27b-it
+        value: gemma-4-31b-it
       - key: AI_PROVIDER
         value: auto
       # Email OTP Delivery (HTTPS APIs to bypass Render free SMTP block)

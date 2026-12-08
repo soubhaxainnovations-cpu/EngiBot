@@ -6836,11 +6836,11 @@ function App() {
                                     className="gemma-key-input"
                                     value={gemmaApiKey}
                                     onChange={(e) => handleGemmaApiKeyChange(e.target.value)}
-                                    placeholder="Paste Google (AIza... / AQ...) or OpenRouter key"
+                                    placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-..."
                                     autoComplete="off"
                                   />
                                   <div className="gemma-key-hint">
-                                    Avoids shared OpenRouter free-tier rate limits. Stored locally in browser only.
+                                    Accepts Hugging Face (works everywhere), NVIDIA NIM, Google AI Studio, or OpenRouter keys. Stored locally only.
                                   </div>
                                 </div>
                               )}

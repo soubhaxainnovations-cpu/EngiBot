@@ -32,14 +32,18 @@ def estimate_tokens(text: str) -> int:
 def build_gemma_status() -> Dict[str, Any]:
     """Build /api/model/status metadata for Google Gemma Edge Gallery cloud/edge models."""
     has_google_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+    has_hf_key = bool(os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACE_API_KEY"))
+    has_nvidia_key = bool(os.getenv("NVIDIA_API_KEY"))
     has_openrouter_key = bool(
         os.getenv("OPENROUTER_API_KEY")
         or any(os.getenv(f"OPENROUTER_API_KEY_{i}") for i in range(1, 10))
     )
-    default_model = "gemma-4-31b-it" if has_google_key else "google/gemma-4-31b-it:free"
+    default_model = "gemma-4-31b-it" if has_google_key else ("google/gemma-4-31B-it" if has_hf_key else "google/gemma-4-31b-it:free")
     return {
-        "configured": has_google_key or has_openrouter_key,
+        "configured": has_google_key or has_hf_key or has_nvidia_key or has_openrouter_key,
         "direct_google_key": has_google_key,
+        "huggingface_configured": has_hf_key,
+        "nvidia_configured": has_nvidia_key,
         "model": os.getenv("GEMMA_MODEL", default_model),
         "edge_formats": [".litertlm", ".gguf"],
     }
@@ -156,33 +160,44 @@ def _is_google_api_key(key: Optional[str]) -> bool:
 
 
 def _format_provider_label(provider: str, model_name: str) -> str:
+    m_lower = (model_name or "").lower()
     if provider == "groq":
-        if "120b" in model_name:
+        if "120b" in m_lower:
             return "Groq 120B Flagship"
-        if "qwen" in model_name:
+        if "qwen" in m_lower:
             return "Qwen 27B Reasoning"
         return f"Groq ({model_name})"
     if provider in ("gemini", "google", "gemma"):
-        if "gemma-4" in model_name:
+        if "gemma-4" in m_lower:
             return f"Google Gemma 4 Edge ({model_name})"
-        if "gemma" in model_name:
+        if "gemma" in m_lower:
             return f"Google Gemma Edge ({model_name})"
-        if "flash-lite" in model_name:
+        if "flash-lite" in m_lower:
             return f"Google Gemini Edge ({model_name})"
         return f"Google AI Studio ({model_name})"
-    if "gemma-4-31b" in model_name:
+    if provider in ("huggingface", "hf"):
+        if "gemma-4-31b" in m_lower:
+            return "Gemma 4 31B (Hugging Face)"
+        if "gemma-4-26b" in m_lower:
+            return "Gemma 4 26B (Hugging Face)"
+        return f"Hugging Face ({model_name})"
+    if provider in ("nvidia", "nim"):
+        if "gemma" in m_lower:
+            return f"Google Gemma (NVIDIA NIM: {model_name})"
+        return f"NVIDIA NIM ({model_name})"
+    if "gemma-4-31b" in m_lower:
         return "Gemma 4 31B (Edge Core)"
-    if "gemma-4-26b" in model_name:
+    if "gemma-4-26b" in m_lower:
         return "Gemma 4 26B (Edge Core)"
-    if "gemma-3-27b" in model_name:
+    if "gemma-3-27b" in m_lower:
         return "Gemma 3 27B (Edge Core)"
-    if "nano-omni-30b" in model_name:
+    if "nano-omni-30b" in m_lower:
         return "Nemotron 30B Omni Reasoning"
-    if "ultra-550b" in model_name:
+    if "ultra-550b" in m_lower:
         return "Nemotron 550B Ultra"
-    if "north-mini-code" in model_name:
+    if "north-mini-code" in m_lower:
         return "Cohere Mini Code"
-    if "nemotron-3.5" in model_name:
+    if "nemotron-3.5" in m_lower:
         return "Nemotron 3.5 Cloud"
     return f"OpenRouter ({model_name})"
 
@@ -275,6 +290,33 @@ def iter_ai_response(
             url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
             timeout_val = (10, 55) if stream else 35
             include_configured_on_target = True
+        elif norm_provider in ("huggingface", "hf"):
+            norm_provider = "huggingface"
+            keys = _collect_api_keys("HF_TOKEN", "HF_TOKEN", user_key)
+            for hfk in _collect_api_keys("HUGGINGFACE_API_KEY", "HUGGINGFACE_API_KEY", None):
+                if hfk not in keys:
+                    keys.append(hfk)
+            if not keys:
+                if strict:
+                    raise Exception("No Hugging Face token (HF_TOKEN) configured.")
+                return
+            configured_model = os.getenv("HF_GEMMA_MODEL", "google/gemma-4-31B-it").strip()
+            default_models = ["google/gemma-4-31B-it", "google/gemma-4-26B-A4B-it", "google/gemma-3-27b-it", "google/gemma-3-12b-it"]
+            url = "https://router.huggingface.co/v1/chat/completions"
+            timeout_val = (10, 55) if stream else 35
+            include_configured_on_target = True
+        elif norm_provider in ("nvidia", "nim"):
+            norm_provider = "nvidia"
+            keys = _collect_api_keys("NVIDIA_API_KEY", "NVIDIA_API_KEY", user_key)
+            if not keys:
+                if strict:
+                    raise Exception("No NVIDIA NIM API key (NVIDIA_API_KEY) configured.")
+                return
+            configured_model = os.getenv("NVIDIA_GEMMA_MODEL", "google/gemma-3-12b-it").strip()
+            default_models = ["google/gemma-3-12b-it", "google/gemma-3-4b-it"]
+            url = "https://integrate.api.nvidia.com/v1/chat/completions"
+            timeout_val = (10, 45) if stream else 30
+            include_configured_on_target = True
         else:
             norm_provider = "openrouter"
             keys = _collect_api_keys("OPENROUTER_API_KEY", "OPENROUTER_API_KEY", user_key)
@@ -311,7 +353,7 @@ def iter_ai_response(
 
         last_error = None
         for key in keys:
-            if norm_provider in ("groq", "gemini"):
+            if norm_provider != "openrouter":
                 headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "EngiBot/1.0"}
             else:
                 headers = {
@@ -441,6 +483,9 @@ def iter_ai_response(
         ]))
         base_turns = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=False)
 
+        class _GoogleRegionBlockedError(Exception):
+            pass
+
         last_error = None
         for key in keys:
             headers = {"x-goog-api-key": key, "Content-Type": "application/json", "User-Agent": "EngiBot/1.0"}
@@ -471,14 +516,20 @@ def iter_ai_response(
                 if not is_gemma and sys_text:
                     payload["systemInstruction"] = {"parts": [{"text": sys_text}]}
 
+                google_base_url = (os.getenv("GEMINI_API_BASE_URL") or "").strip().rstrip("/") or "https://generativelanguage.googleapis.com"
                 action = "streamGenerateContent?alt=sse" if stream else "generateContent"
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:{action}"
+                url = f"{google_base_url}/v1beta/models/{model_name}:{action}"
                 try:
                     t_start = time.perf_counter()
                     res = requests.post(url, headers=headers, json=payload, timeout=(8, 15) if stream else (8, 20), stream=stream)
                     if res.status_code != 200:
-                        last_error = f"GEMINI {model_name} HTTP {res.status_code}: {res.text[:160]}"
+                        last_error = f"GEMINI {model_name} HTTP {res.status_code}: {res.text[:180]}"
                         print(f"[GEMINI WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
+                        if res.status_code == 400 and "user location is not supported" in (res.text or "").lower():
+                            raise _GoogleRegionBlockedError(
+                                "Google AI Studio blocked this server's region (HTTP 400: User location is not supported). "
+                                "Use HF_TOKEN / NVIDIA_API_KEY / OpenRouter on Render, move Render to US Oregon, or set GEMINI_API_BASE_URL."
+                            )
                         if res.status_code in (401, 403):
                             break
                         continue
@@ -542,6 +593,8 @@ def iter_ai_response(
                         _record_meta("gemini", model_name, elapsed_ms, usage_obj, base_turns, full_text)
                         yield ("done", full_text, label, dict(last_meta))
                         return
+                except _GoogleRegionBlockedError:
+                    raise
                 except Exception as e:
                     if emitted_any:
                         full_text = "".join(collected) if "collected" in locals() else ""
@@ -795,26 +848,43 @@ def iter_ai_response(
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite-preview",
         ]
+        hf_gemma_models = ["google/gemma-4-26B-A4B-it", "google/gemma-3-27b-it", "google/gemma-3-12b-it"]
+        nvidia_gemma_models = ["google/gemma-3-4b-it"]
         or_primary = gemma_env_model if (gemma_env_model and "/" in gemma_env_model) else "google/gemma-4-31b-it:free"
         or_backups = ["google/gemma-4-26b-a4b-it:free"]
 
         raw_user_key = (custom_api_key or "").strip()
         has_google_user_key = _is_google_api_key(raw_user_key)
+        has_hf_user_key = raw_user_key.startswith("hf_")
+        has_nvidia_user_key = raw_user_key.startswith("nvapi-")
         google_user_key = raw_user_key if has_google_user_key else None
-        openrouter_user_key = None if has_google_user_key else (raw_user_key or None)
-        has_google_env_key = bool(os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip())
+        hf_user_key = raw_user_key if has_hf_user_key else None
+        nvidia_user_key = raw_user_key if has_nvidia_user_key else None
+        openrouter_user_key = None if (has_google_user_key or has_hf_user_key or has_nvidia_user_key) else (raw_user_key or None)
 
-        gemma_attempts = []
+        has_google_env_key = bool(os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip())
+        has_hf_env_key = bool(os.getenv("HF_TOKEN", "").strip() or os.getenv("HUGGINGFACE_API_KEY", "").strip())
+        has_nvidia_env_key = bool(os.getenv("NVIDIA_API_KEY", "").strip())
+
+        gemma_attempts: List[tuple[str, Any]] = []
+        if has_hf_user_key:
+            gemma_attempts.append(("hf", lambda: _iter_openai_compatible("huggingface", "google/gemma-4-31B-it", hf_user_key, extra_models=hf_gemma_models, only_target_models=True)))
+        if has_nvidia_user_key:
+            gemma_attempts.append(("nvidia", lambda: _iter_openai_compatible("nvidia", "google/gemma-3-12b-it", nvidia_user_key, extra_models=nvidia_gemma_models, only_target_models=True)))
         if has_google_user_key or has_google_env_key:
-            gemma_attempts.append(lambda: _iter_google_native(google_gemma_models, user_key=google_user_key))
+            gemma_attempts.append(("google", lambda: _iter_google_native(google_gemma_models, user_key=google_user_key)))
+        if (has_hf_env_key and not has_hf_user_key):
+            gemma_attempts.append(("hf", lambda: _iter_openai_compatible("huggingface", "google/gemma-4-31B-it", None, extra_models=hf_gemma_models, only_target_models=True)))
+        if (has_nvidia_env_key and not has_nvidia_user_key):
+            gemma_attempts.append(("nvidia", lambda: _iter_openai_compatible("nvidia", "google/gemma-3-12b-it", None, extra_models=nvidia_gemma_models, only_target_models=True)))
         gemma_attempts.append(
-            lambda: _iter_openai_compatible(
+            ("openrouter", lambda: _iter_openai_compatible(
                 "openrouter",
                 or_primary,
                 openrouter_user_key,
                 extra_models=or_backups,
                 only_target_models=True,
-            )
+            ))
         )
 
         # Also probe local Ollama for any pulled Gemma model if Ollama is running
@@ -825,16 +895,18 @@ def iter_ai_response(
                 installed = [m.get("name", "") for m in tags_res.json().get("models", [])]
                 local_gemma = next((m for m in installed if "gemma" in m.lower()), None)
                 if local_gemma:
-                    gemma_attempts.append(lambda lg=local_gemma: _iter_ollama(target_model_override=lg))
+                    gemma_attempts.append(("ollama", lambda lg=local_gemma: _iter_ollama(target_model_override=lg)))
         except Exception:
             pass
 
         if has_google_user_key or has_google_env_key:
-            # Google Edge backup via the same Google AI Studio key if Google Gemma 4 hits temporary 503 demand
-            gemma_attempts.append(lambda: _iter_google_native(google_edge_backups, user_key=google_user_key))
+            gemma_attempts.append(("google_backup", lambda: _iter_google_native(google_edge_backups, user_key=google_user_key)))
 
         gemma_errors: List[str] = []
-        for attempt_fn in gemma_attempts:
+        google_location_blocked = False
+        for backend_tag, attempt_fn in gemma_attempts:
+            if backend_tag == "google_backup" and google_location_blocked:
+                continue
             emitted_in_attempt = False
             try:
                 for ev in attempt_fn():
@@ -847,19 +919,27 @@ def iter_ai_response(
             except Exception as exc:
                 if emitted_in_attempt:
                     raise
-                gemma_errors.append(str(exc))
-                print(f"[GEMMA ROUTER] Attempt failed ({exc}). Trying next Google/Gemma backend...")
+                msg = str(exc)
+                if "user location is not supported" in msg.lower():
+                    google_location_blocked = True
+                gemma_errors.append(msg)
+                print(f"[GEMMA ROUTER] Attempt ({backend_tag}) failed ({msg}). Trying next Gemma backend...")
                 continue
 
         # Strictly avoid silently switching to Groq 120B when user explicitly selected Gemma 4
-        err_summary = gemma_errors[-1] if gemma_errors else "No Google AI Studio or OpenRouter API key configured for Gemma."
+        err_summary = " | ".join(dict.fromkeys(gemma_errors)) if gemma_errors else "No Google, Hugging Face, NVIDIA, or OpenRouter API key configured for Gemma."
+        region_hint = (
+            "0. **Why Render blocked Google (`User location is not supported`)**: Your Render service datacenter IP is outside Google's direct AI Studio free-tier region. Fix this on Render by adding **`HF_TOKEN`** (free Hugging Face token at `huggingface.co/settings/tokens`) or **`NVIDIA_API_KEY`**, adding extra **`OPENROUTER_API_KEY_2`** keys, or deploying Render in **US Oregon (`region: oregon`)**.\n"
+            if google_location_blocked else ""
+        )
         gemma_notice = (
             "⚠️ **Google Gemma 4 (Edge Core) Upstream Temporarily Unavailable**\n\n"
             f"EngiBot did **not** fall back to another model because you explicitly selected **Google Gemma 4 (Edge Core)**.\n\n"
             f"**Reason**: `{err_summary}`\n\n"
-            "**How to run Google Gemma 4 right now (free dedicated quota):**\n"
-            "1. Create a free API key at **Google AI Studio** (`https://aistudio.google.com/apikey`).\n"
-            "2. Open the **Google Gemma 4 (Edge Core)** selector and paste your `AIza...` or `AQ...` key into **Personal API Key** (or add `GEMINI_API_KEY` to `backend/.env` / Render).\n"
+            "**How to run Google Gemma 4 right now:**\n"
+            f"{region_hint}"
+            "1. Create a free token at **Hugging Face** (`https://huggingface.co/settings/tokens`, `hf_...`) or key at **Google AI Studio** (`https://aistudio.google.com/apikey`).\n"
+            "2. Paste your `hf_...`, `nvapi-...`, `AIza...`, `AQ...`, or personal `sk-or-...` key into **Personal API Key** under **Google Gemma 4 (Edge Core)** (or set `HF_TOKEN` / `NVIDIA_API_KEY` / `GEMINI_API_KEY` on Render).\n"
             "3. Or switch to **Auto (Smart Route)** / **Groq 120B Flagship** for immediate cloud responses."
         )
         yield ("delta", gemma_notice)

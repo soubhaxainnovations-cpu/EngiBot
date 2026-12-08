@@ -166,6 +166,9 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
         env_patch = {
             "GEMINI_API_KEY": "",
             "GOOGLE_API_KEY": "",
+            "HF_TOKEN": "",
+            "HUGGINGFACE_API_KEY": "",
+            "NVIDIA_API_KEY": "",
             "OPENROUTER_API_KEY": "sk-or-test-key",
             "GROQ_API_KEY": "gsk_should_not_silently_run",
             "GEMMA_MODEL": "",
@@ -226,6 +229,10 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
         env_patch = {
             "GEMINI_API_KEY": "AQ.Ab8RN6EnvKey",
             "GOOGLE_API_KEY": "",
+            "GEMINI_API_BASE_URL": "",
+            "HF_TOKEN": "",
+            "HUGGINGFACE_API_KEY": "",
+            "NVIDIA_API_KEY": "",
             "OPENROUTER_API_KEY": "sk-or-test-key",
             "GEMMA_MODEL": "",
         }
@@ -245,6 +252,89 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
         self.assertEqual(events[-1][1], "Gemini Flash-Lite Edge answer")
         self.assertEqual(events[-1][2], "Google Gemini Edge (gemini-flash-lite-latest)")
         self.assertFalse(any("groq.com" in u for u in calls))
+
+    def test_google_location_block_fast_fails_over_to_huggingface_gemma(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, headers, json))
+            if "generativelanguage.googleapis.com" in url:
+                return _mock_error_response(400, '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}')
+            if "router.huggingface.co" in url:
+                return _mock_json_response("Hugging Face Gemma 4 answer")
+            return _mock_error_response(429, '{"error":{"message":"rate-limited upstream"}}')
+
+        env_patch = {
+            "GEMINI_API_KEY": "AQ.Ab8RN6EnvKey",
+            "GOOGLE_API_KEY": "",
+            "GEMINI_API_BASE_URL": "",
+            "HF_TOKEN": "hf_TestToken123",
+            "NVIDIA_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "GEMMA_MODEL": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            with patch.object(ai_router.requests, "get", side_effect=Exception("Ollama offline")):
+                with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                    events = list(
+                        ai_router.iter_ai_response(
+                            "System prompt",
+                            [],
+                            "Explain Fourier transform",
+                            preferred_provider="gemma",
+                            stream=False,
+                        )
+                    )
+
+        google_calls = [u for u, _, _ in calls if "generativelanguage.googleapis.com" in u]
+        hf_calls = [(u, h, j) for u, h, j in calls if "router.huggingface.co" in u]
+        self.assertEqual(len(google_calls), 1)
+        self.assertEqual(len(hf_calls), 1)
+        self.assertEqual(hf_calls[0][1]["Authorization"], "Bearer hf_TestToken123")
+        self.assertEqual(hf_calls[0][2]["model"], "google/gemma-4-31B-it")
+        self.assertEqual(events[-1][1], "Hugging Face Gemma 4 answer")
+        self.assertEqual(events[-1][2], "Gemma 4 31B (Hugging Face)")
+
+    def test_custom_hf_and_nvidia_keys_and_region_notice(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, headers, json))
+            if "router.huggingface.co" in url:
+                return _mock_json_response("HF user key Gemma answer")
+            if "integrate.api.nvidia.com" in url:
+                return _mock_json_response("NVIDIA user key Gemma answer")
+            if "proxy.example.dev" in url:
+                return _mock_google_native_response("Proxy Google Gemma answer")
+            return _mock_error_response(400, '{"error":{"code":400,"message":"User location is not supported for the API use."}}')
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "HF_TOKEN": "", "NVIDIA_API_KEY": "", "OPENROUTER_API_KEY": ""}, clear=False):
+            with patch.object(ai_router.requests, "get", side_effect=Exception("Ollama offline")):
+                with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                    ev_hf = list(ai_router.iter_ai_response("Sys", [], "Hi", preferred_provider="gemma", custom_api_key="hf_UserKey", stream=False))
+                    ev_nv = list(ai_router.iter_ai_response("Sys", [], "Hi", preferred_provider="gemma", custom_api_key="nvapi-UserKey", stream=False))
+
+        self.assertEqual(ev_hf[-1][1], "HF user key Gemma answer")
+        self.assertEqual(ev_nv[-1][2], "Google Gemma (NVIDIA NIM: google/gemma-3-12b-it)")
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AQ.Key", "GEMINI_API_BASE_URL": "https://proxy.example.dev"}, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                ev_proxy = list(ai_router.iter_ai_response("Sys", [], "Hi", preferred_provider="gemma", stream=False))
+        self.assertEqual(ev_proxy[-1][1], "Proxy Google Gemma answer")
+        self.assertTrue(any("https://proxy.example.dev/v1beta/models/" in u for u, _, _ in calls))
+
+        def all_fail_post(url, headers=None, json=None, timeout=None, stream=False):
+            if "generativelanguage.googleapis.com" in url:
+                return _mock_error_response(400, '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}')
+            return _mock_error_response(429, '{"error":{"message":"rate-limited upstream"}}')
+
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "AQ.Key", "GEMINI_API_BASE_URL": "", "HF_TOKEN": "", "NVIDIA_API_KEY": "", "OPENROUTER_API_KEY": "sk-or-test"}, clear=False):
+            with patch.object(ai_router.requests, "get", side_effect=Exception("Ollama offline")):
+                with patch.object(ai_router.requests, "post", side_effect=all_fail_post):
+                    ev_notice = list(ai_router.iter_ai_response("Sys", [], "Hi", preferred_provider="gemma", stream=False))
+        self.assertEqual(ev_notice[-1][2], "Notice (Google Gemma 4 Edge Core)")
+        self.assertIn("HF_TOKEN", ev_notice[-1][1])
+        self.assertIn("User location is not supported", ev_notice[-1][1])
 
     def test_model_status_and_admin_config_include_gemma(self):
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-dummy", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
