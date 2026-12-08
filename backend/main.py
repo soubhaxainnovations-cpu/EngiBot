@@ -3048,13 +3048,14 @@ def get_history(user_id: int, discipline: str = None, authorization: Optional[st
 @app.get("/api/model/status")
 def get_model_status():
     ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+    ollama_probe_url = ollama_base_url.replace("://localhost", "://127.0.0.1")
     ollama_model = os.getenv("OLLAMA_MODEL", "engibot-model").strip()
     ai_provider = os.getenv("AI_PROVIDER", "auto").strip()
 
     ollama_online = False
     installed_models = []
     try:
-        res = requests.get(f"{ollama_base_url}/api/tags", timeout=2)
+        res = requests.get(f"{ollama_probe_url}/api/tags", timeout=0.5)
         if res.status_code == 200:
             ollama_online = True
             installed_models = [m.get("name") for m in res.json().get("models", [])]
@@ -3084,20 +3085,6 @@ def get_model_status():
             "model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
         },
         "gemma": build_gemma_status(),
-        "gemma": {
-            "configured": bool(
-                os.getenv("GEMINI_API_KEY")
-                or os.getenv("GOOGLE_API_KEY")
-                or os.getenv("OPENROUTER_API_KEY")
-                or any(os.getenv(f"OPENROUTER_API_KEY_{i}") for i in range(1, 10))
-            ),
-            "direct_google_key": bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")),
-            "model": os.getenv(
-                "GEMMA_MODEL",
-                "gemma-3-27b-it" if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")) else "google/gemma-4-31b-it:free",
-            ),
-            "edge_formats": [".litertlm", ".gguf"],
-        },
         "email_service": {
             "resend_configured": bool(os.getenv("RESEND_API_KEY")),
             "brevo_configured": bool(os.getenv("BREVO_API_KEY")),
