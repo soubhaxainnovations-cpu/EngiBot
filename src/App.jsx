@@ -6836,7 +6836,7 @@ function App() {
                                     className="gemma-key-input"
                                     value={gemmaApiKey}
                                     onChange={(e) => handleGemmaApiKeyChange(e.target.value)}
-                                    placeholder="Paste Google AI Studio (AIza...) or OpenRouter key"
+                                    placeholder="Paste Google (AIza... / AQ...) or OpenRouter key"
                                     autoComplete="off"
                                   />
                                   <div className="gemma-key-hint">

@@ -50,6 +50,10 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
     def test_provider_labels(self):
         self.assertEqual(ai_router._format_provider_label("gemini", "gemma-3-27b-it"), "Google Gemma Edge (gemma-3-27b-it)")
         self.assertEqual(ai_router._format_provider_label("gemini", "gemma-4-E2B-it"), "Google Gemma 4 Edge (gemma-4-E2B-it)")
+        self.assertEqual(ai_router._format_provider_label("gemini", "gemini-flash-lite-latest"), "Google Gemini Edge (gemini-flash-lite-latest)")
+        self.assertTrue(ai_router._is_google_api_key("AIzaTest123"))
+        self.assertTrue(ai_router._is_google_api_key("AQ.Ab8RN6Example"))
+        self.assertFalse(ai_router._is_google_api_key("sk-or-v1-abc"))
         self.assertEqual(ai_router._format_provider_label("openrouter", "google/gemma-4-31b-it:free"), "Gemma 4 31B (Edge Core)")
         self.assertEqual(ai_router._format_provider_label("openrouter", "google/gemma-4-26b-a4b-it:free"), "Gemma 4 26B (Edge Core)")
         self.assertEqual(ai_router._format_provider_label("openrouter", "google/gemma-3-27b-it:free"), "Gemma 3 27B (Edge Core)")
@@ -188,25 +192,59 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
 
         def fake_post(url, headers=None, json=None, timeout=None, stream=False):
             calls.append((url, headers, json))
-            return _mock_google_native_response("User AIza Gemma answer")
+            return _mock_google_native_response("User Google key Gemma answer")
 
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
-            with patch.object(ai_router.requests, "post", side_effect=fake_post):
-                events = list(
-                    ai_router.iter_ai_response(
-                        "System prompt",
-                        [],
-                        "Ohm's law check",
-                        preferred_provider="gemma",
-                        custom_api_key="AIzaCustomKey999",
-                        stream=False,
+        for user_key in ("AIzaCustomKey999", "AQ.Ab8RN6CustomExample"):
+            calls.clear()
+            with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
+                with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                    events = list(
+                        ai_router.iter_ai_response(
+                            "System prompt",
+                            [],
+                            "Ohm's law check",
+                            preferred_provider="gemma",
+                            custom_api_key=user_key,
+                            stream=False,
+                        )
                     )
-                )
 
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent")
-        self.assertEqual(calls[0][1]["x-goog-api-key"], "AIzaCustomKey999")
-        self.assertEqual(events[-1][0], "done")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent")
+            self.assertEqual(calls[0][1]["x-goog-api-key"], user_key)
+            self.assertEqual(events[-1][0], "done")
+
+    def test_gemma_google_key_falls_back_to_gemini_flash_lite_on_503(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append(url)
+            if "gemini-flash-lite-latest" in url:
+                return _mock_google_native_response("Gemini Flash-Lite Edge answer")
+            return _mock_error_response(503, '{"error":{"code":503,"message":"high demand"}}')
+
+        env_patch = {
+            "GEMINI_API_KEY": "AQ.Ab8RN6EnvKey",
+            "GOOGLE_API_KEY": "",
+            "OPENROUTER_API_KEY": "sk-or-test-key",
+            "GEMMA_MODEL": "",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            with patch.object(ai_router.requests, "get", side_effect=Exception("Ollama offline")):
+                with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                    events = list(
+                        ai_router.iter_ai_response(
+                            "System prompt",
+                            [],
+                            "State Kirchhoff current law",
+                            preferred_provider="gemma",
+                            stream=False,
+                        )
+                    )
+
+        self.assertEqual(events[-1][1], "Gemini Flash-Lite Edge answer")
+        self.assertEqual(events[-1][2], "Google Gemini Edge (gemini-flash-lite-latest)")
+        self.assertFalse(any("groq.com" in u for u in calls))
 
     def test_model_status_and_admin_config_include_gemma(self):
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-dummy", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):

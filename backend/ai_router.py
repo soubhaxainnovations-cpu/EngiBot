@@ -150,6 +150,11 @@ def _build_normalized_chat_messages(system_instruction: str, history_messages: l
     return msgs
 
 
+def _is_google_api_key(key: Optional[str]) -> bool:
+    clean = (key or "").strip()
+    return clean.startswith(("AIza", "AQ."))
+
+
 def _format_provider_label(provider: str, model_name: str) -> str:
     if provider == "groq":
         if "120b" in model_name:
@@ -162,6 +167,8 @@ def _format_provider_label(provider: str, model_name: str) -> str:
             return f"Google Gemma 4 Edge ({model_name})"
         if "gemma" in model_name:
             return f"Google Gemma Edge ({model_name})"
+        if "flash-lite" in model_name:
+            return f"Google Gemini Edge ({model_name})"
         return f"Google AI Studio ({model_name})"
     if "gemma-4-31b" in model_name:
         return "Gemma 4 31B (Edge Core)"
@@ -426,10 +433,10 @@ def iter_ai_response(
             return
 
         configured_model = os.getenv("GEMMA_MODEL", os.getenv("GEMINI_MODEL", "")).strip()
-        default_gemma_models = ["gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemma-3-27b-it", "gemma-3-12b-it"]
+        default_gemma_models = ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemma-3-27b-it"]
         models_to_try = list(dict.fromkeys([
             m.replace("models/", "") for m in (
-                (target_models if target_models else ([configured_model] if configured_model and "/" not in configured_model else []) + default_gemma_models)
+                target_models if target_models else ([configured_model] if configured_model and "/" not in configured_model else []) + default_gemma_models
             ) if m
         ]))
         base_turns = _build_normalized_chat_messages(system_instruction, history_messages, new_user_message, include_system=False)
@@ -468,7 +475,7 @@ def iter_ai_response(
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:{action}"
                 try:
                     t_start = time.perf_counter()
-                    res = requests.post(url, headers=headers, json=payload, timeout=(10, 55) if stream else 35, stream=stream)
+                    res = requests.post(url, headers=headers, json=payload, timeout=(8, 15) if stream else (8, 20), stream=stream)
                     if res.status_code != 200:
                         last_error = f"GEMINI {model_name} HTTP {res.status_code}: {res.text[:160]}"
                         print(f"[GEMINI WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
@@ -735,7 +742,7 @@ def iter_ai_response(
         if not target_provider:
             if target_model.startswith(("openai/gpt-oss", "qwen/")) or (custom_api_key and custom_api_key.startswith("gsk_")):
                 target_provider = "groq"
-            elif (custom_api_key and custom_api_key.startswith("AIza")) or target_model.startswith(("gemma-", "gemini-", "models/gemma", "models/gemini")):
+            elif _is_google_api_key(custom_api_key) or target_model.startswith(("gemma-", "gemini-", "models/gemma", "models/gemini")):
                 target_provider = "gemini"
             else:
                 target_provider = "openrouter"
@@ -778,24 +785,28 @@ def iter_ai_response(
         ]
     elif pref in ("gemma", "gemma-edge", "edge-gemma", "gemma-3", "gemma-4", "gemini"):
         gemma_env_model = os.getenv("GEMMA_MODEL", "").strip()
-        google_models = ([gemma_env_model] if (gemma_env_model and "/" not in gemma_env_model) else []) + [
+        google_gemma_models = ([gemma_env_model] if (gemma_env_model and "/" not in gemma_env_model) else []) + [
             "gemma-4-31b-it",
             "gemma-4-26b-a4b-it",
             "gemma-3-27b-it",
-            "gemma-3-12b-it",
+        ]
+        google_edge_backups = [
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite-preview",
         ]
         or_primary = gemma_env_model if (gemma_env_model and "/" in gemma_env_model) else "google/gemma-4-31b-it:free"
         or_backups = ["google/gemma-4-26b-a4b-it:free"]
 
         raw_user_key = (custom_api_key or "").strip()
-        has_google_user_key = raw_user_key.startswith("AIza")
+        has_google_user_key = _is_google_api_key(raw_user_key)
         google_user_key = raw_user_key if has_google_user_key else None
         openrouter_user_key = None if has_google_user_key else (raw_user_key or None)
         has_google_env_key = bool(os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip())
 
         gemma_attempts = []
         if has_google_user_key or has_google_env_key:
-            gemma_attempts.append(lambda: _iter_google_native(google_models, user_key=google_user_key))
+            gemma_attempts.append(lambda: _iter_google_native(google_gemma_models, user_key=google_user_key))
         gemma_attempts.append(
             lambda: _iter_openai_compatible(
                 "openrouter",
@@ -818,6 +829,10 @@ def iter_ai_response(
         except Exception:
             pass
 
+        if has_google_user_key or has_google_env_key:
+            # Google Edge backup via the same Google AI Studio key if Google Gemma 4 hits temporary 503 demand
+            gemma_attempts.append(lambda: _iter_google_native(google_edge_backups, user_key=google_user_key))
+
         gemma_errors: List[str] = []
         for attempt_fn in gemma_attempts:
             emitted_in_attempt = False
@@ -833,7 +848,7 @@ def iter_ai_response(
                 if emitted_in_attempt:
                     raise
                 gemma_errors.append(str(exc))
-                print(f"[GEMMA ROUTER] Attempt failed ({exc}). Trying next Gemma backend...")
+                print(f"[GEMMA ROUTER] Attempt failed ({exc}). Trying next Google/Gemma backend...")
                 continue
 
         # Strictly avoid silently switching to Groq 120B when user explicitly selected Gemma 4
@@ -844,7 +859,7 @@ def iter_ai_response(
             f"**Reason**: `{err_summary}`\n\n"
             "**How to run Google Gemma 4 right now (free dedicated quota):**\n"
             "1. Create a free API key at **Google AI Studio** (`https://aistudio.google.com/apikey`).\n"
-            "2. Open the **Google Gemma 4 (Edge Core)** selector and paste your `AIza...` key into **Gemma API Key** (or add `GEMINI_API_KEY` to `backend/.env` / Render).\n"
+            "2. Open the **Google Gemma 4 (Edge Core)** selector and paste your `AIza...` or `AQ...` key into **Personal API Key** (or add `GEMINI_API_KEY` to `backend/.env` / Render).\n"
             "3. Or switch to **Auto (Smart Route)** / **Groq 120B Flagship** for immediate cloud responses."
         )
         yield ("delta", gemma_notice)

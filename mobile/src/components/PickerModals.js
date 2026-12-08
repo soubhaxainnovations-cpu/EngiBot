@@ -71,7 +71,7 @@ export function ModelPickerModal({
                       <TextInput
                         value={gemmaApiKey}
                         onChangeText={onChangeGemmaApiKey}
-                        placeholder="Paste AIza... or sk-or-... key"
+                        placeholder="Paste Google (AIza... / AQ...) or OpenRouter key"
                         placeholderTextColor={palette.textMuted}
                         secureTextEntry
                         autoCapitalize="none"
