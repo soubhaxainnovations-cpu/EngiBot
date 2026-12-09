@@ -31,11 +31,7 @@ import {
 import {
   apiRequest,
   buildWebHandoffUrl,
-  callGoogleGemmaDirect,
-  classifyApiKeyProvider,
   getAuthHeaders,
-  isGemmaRegionNotice,
-  isGoogleClientKey,
   parseDeepLinkUrl,
   streamChatViaXHR,
 } from './src/utils/formatters';
@@ -97,7 +93,6 @@ export default function App() {
   const palette = useMemo(() => getPalette(isDark), [isDark]);
 
   const [selectedModel, setSelectedModel] = useState('auto');
-  const [gemmaApiKey, setGemmaApiKey] = useState('');
   const [activeDiscipline, setActiveDiscipline] = useState(DISCIPLINES[0]);
   const [mode, setMode] = useState('learn');
   const [platformConfig, setPlatformConfig] = useState({
@@ -191,17 +186,15 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        const [storedTheme, storedModel, storedGemmaKey, storedMode, storedUser] = await Promise.all([
+        const [storedTheme, storedModel, storedMode, storedUser] = await Promise.all([
           AsyncStorage.getItem('engibot_theme'),
           AsyncStorage.getItem('engibot_selected_model'),
-          AsyncStorage.getItem('engibot_gemma_api_key'),
           AsyncStorage.getItem('engibot_mode'),
           AsyncStorage.getItem('chat_user'),
         ]);
 
         if (storedTheme) setTheme(storedTheme);
         if (storedModel) setSelectedModel(storedModel);
-        if (storedGemmaKey) setGemmaApiKey(storedGemmaKey);
         if (storedMode) setMode(storedMode);
         if (storedUser) {
           const parsed = JSON.parse(storedUser);
@@ -512,13 +505,6 @@ export default function App() {
   };
 
   const isExamPrepAvailable = mode !== 'work' && user?.preferred_mode !== 'work';
-
-  const handleChangeGemmaApiKey = async (val) => {
-    setGemmaApiKey(val);
-    const clean = (val || '').trim();
-    if (clean) await AsyncStorage.setItem('engibot_gemma_api_key', clean);
-    else await AsyncStorage.removeItem('engibot_gemma_api_key');
-  };
 
   const handleSelectModel = async (modelId) => {
     setSelectedModel(modelId);
@@ -930,9 +916,6 @@ export default function App() {
       mode,
       language: 'en',
       model_provider: effectiveModel,
-      ...(effectiveModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
-        ? { custom_api_key: gemmaApiKey.trim() }
-        : {}),
       attachment_url: fileUrl,
       attachment_type: fileType,
       file_name: fileName,
@@ -1033,24 +1016,6 @@ export default function App() {
         targetText = data.response || '';
       }
 
-      if (!wasAborted && effectiveModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
-        const direct = await callGoogleGemmaDirect({
-          apiKey: gemmaApiKey,
-          prompt: text,
-          discipline: targetDiscipline.id,
-          mode,
-          history: messages,
-        });
-        if (!wasAborted && direct?.text) {
-          displayedLen = 0;
-          targetText = direct.text;
-          donePayload = {
-            ...(donePayload || {}),
-            response: direct.text,
-            model_used: direct.modelUsed,
-          };
-        }
-      }
       streamFinished = true;
 
       await drainPromise;
@@ -1497,39 +1462,38 @@ export default function App() {
                       )}
                     </View>
                   )}
-                  {!item.isStreaming && String(modelLabel || '').startsWith('Notice (Google Gemma 4') && (
+                  {!item.isStreaming && String(modelLabel || '').startsWith('Notice (Google Gemma 4') && Boolean(previousUserMsg) && (
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                       <TouchableOpacity
                         style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.primary, borderColor: palette.primary }]}
-                        onPress={() => setModelPickerVisible(true)}
+                        onPress={() => {
+                          handleSelectModel('gemma');
+                          handleSendMessage(previousUserMsg, null, 'gemma');
+                        }}
                       >
-                        <Ionicons name="key-outline" size={14} color="#ffffff" />
-                        <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>Enter API Key</Text>
+                        <Ionicons name="refresh-outline" size={14} color="#ffffff" />
+                        <Text style={{ color: '#ffffff', fontSize: 12, fontWeight: '700' }}>Retry Gemma 4</Text>
                       </TouchableOpacity>
-                      {Boolean(previousUserMsg) && (
-                        <>
-                          <TouchableOpacity
-                            style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.surface, borderColor: palette.border }]}
-                            onPress={() => {
-                              handleSelectModel('auto');
-                              handleSendMessage(previousUserMsg, null, 'auto');
-                            }}
-                          >
-                            <Ionicons name="flash-outline" size={14} color={palette.accent} />
-                            <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>Retry Auto</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity
-                            style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.surface, borderColor: palette.border }]}
-                            onPress={() => {
-                              handleSelectModel('groq');
-                              handleSendMessage(previousUserMsg, null, 'groq');
-                            }}
-                          >
-                            <Ionicons name="rocket-outline" size={14} color={palette.textPrimary} />
-                            <Text style={{ color: palette.textPrimary, fontSize: 12, fontWeight: '700' }}>Retry Groq 120B</Text>
-                          </TouchableOpacity>
-                        </>
-                      )}
+                      <TouchableOpacity
+                        style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.surface, borderColor: palette.border }]}
+                        onPress={() => {
+                          handleSelectModel('auto');
+                          handleSendMessage(previousUserMsg, null, 'auto');
+                        }}
+                      >
+                        <Ionicons name="flash-outline" size={14} color={palette.accent} />
+                        <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>Retry Auto</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.retryChip, { marginTop: 0, backgroundColor: palette.surface, borderColor: palette.border }]}
+                        onPress={() => {
+                          handleSelectModel('groq');
+                          handleSendMessage(previousUserMsg, null, 'groq');
+                        }}
+                      >
+                        <Ionicons name="rocket-outline" size={14} color={palette.textPrimary} />
+                        <Text style={{ color: palette.textPrimary, fontSize: 12, fontWeight: '700' }}>Retry Groq 120B</Text>
+                      </TouchableOpacity>
                     </View>
                   )}
                 </View>
@@ -1657,8 +1621,6 @@ export default function App() {
         isDark={isDark}
         selectedModel={selectedModel}
         onSelectModel={handleSelectModel}
-        gemmaApiKey={gemmaApiKey}
-        onChangeGemmaApiKey={handleChangeGemmaApiKey}
       />
 
       <ToolsSheetModal

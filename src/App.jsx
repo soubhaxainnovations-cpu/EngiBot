@@ -12,7 +12,6 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
-import { classifyApiKeyProvider, isGoogleClientKey, isGemmaRegionNotice, callGoogleGemmaDirect } from '../mobile/src/utils/formatters'
 import './App.css'
 
 const IMAGE_SIZE_PRESETS = {
@@ -209,31 +208,8 @@ function App() {
       return 'auto'
     }
   })
-  const [gemmaApiKey, setGemmaApiKey] = useState(() => {
-    try {
-      const saved = localStorage.getItem('engibot_gemma_api_key') || ''
-      if (saved && !classifyApiKeyProvider(saved).valid) {
-        localStorage.removeItem('engibot_gemma_api_key')
-        return ''
-      }
-      return saved
-    } catch {
-      return ''
-    }
-  })
-  const [showGemmaKey, setShowGemmaKey] = useState(false)
   const [isModelDropdownOpen, setIsModelDropdownOpen] = useState(false)
   const modelDropdownRef = useRef(null)
-  const gemmaKeyInputRef = useRef(null)
-
-  const handleGemmaApiKeyChange = (val) => {
-    setGemmaApiKey(val)
-    try {
-      const clean = (val || '').trim()
-      if (clean) localStorage.setItem('engibot_gemma_api_key', clean)
-      else localStorage.removeItem('engibot_gemma_api_key')
-    } catch { }
-  }
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -2795,9 +2771,6 @@ function App() {
       file_size: fileSize,
       file_text: fileText,
       model_provider: effectiveModel,
-      ...(effectiveModel === 'gemma' && classifyApiKeyProvider(gemmaApiKey).valid
-        ? { custom_api_key: gemmaApiKey.trim() }
-        : {}),
     }
 
     let targetText = ''
@@ -2970,25 +2943,6 @@ function App() {
         processSseChunk(decoder.decode() + '\n\n')
       }
 
-      if (effectiveModel === 'gemma' && isGoogleClientKey(gemmaApiKey) && isGemmaRegionNotice(donePayload, targetText)) {
-        const direct = await callGoogleGemmaDirect({
-          apiKey: gemmaApiKey,
-          prompt: sentMessage,
-          discipline: activeDiscipline.id,
-          mode: activeMode,
-          history: messages,
-          signal: abortController.signal,
-        })
-        if (direct?.text) {
-          displayedLen = 0
-          targetText = direct.text
-          donePayload = {
-            ...(donePayload || {}),
-            response: direct.text,
-            model_used: direct.modelUsed,
-          }
-        }
-      }
       streamFinished = true
 
       await drainPromise
@@ -6639,50 +6593,45 @@ function App() {
 
                   {msg.role === 'ai' && !msg.isStreaming && (msg.model_used || '').startsWith('Notice (Google Gemma 4') && (() => {
                     const prevUserPrompt = messages.slice(0, index).reverse().find(m => m.role === 'user')?.content || '';
+                    if (!prevUserPrompt) return null;
                     return (
                       <div className="gemma-notice-actions">
                         <button
                           type="button"
                           className="gemma-recovery-btn primary"
+                          disabled={isLoading}
                           onClick={() => {
-                            setIsModelDropdownOpen(true);
-                            setTimeout(() => {
-                              gemmaKeyInputRef.current?.scrollIntoView({ block: 'nearest' });
-                              gemmaKeyInputRef.current?.focus();
-                            }, 60);
+                            handleSelectModel('gemma');
+                            handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'gemma' });
                           }}
                         >
-                          <Key size={13} />
-                          <span>Paste Personal API Key</span>
+                          <RefreshCw size={13} />
+                          <span>Retry Gemma 4</span>
                         </button>
-                        {prevUserPrompt && (
-                          <>
-                            <button
-                              type="button"
-                              className="gemma-recovery-btn"
-                              disabled={isLoading}
-                              onClick={() => {
-                                handleSelectModel('auto');
-                                handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'auto' });
-                              }}
-                            >
-                              <Zap size={13} />
-                              <span>Retry with Auto Smart-Route</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="gemma-recovery-btn"
-                              disabled={isLoading}
-                              onClick={() => {
-                                handleSelectModel('groq');
-                                handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'groq' });
-                              }}
-                            >
-                              <Cpu size={13} />
-                              <span>Retry with Groq 120B</span>
-                            </button>
-                          </>
-                        )}
+                        <button
+                          type="button"
+                          className="gemma-recovery-btn"
+                          disabled={isLoading}
+                          onClick={() => {
+                            handleSelectModel('auto');
+                            handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'auto' });
+                          }}
+                        >
+                          <Zap size={13} />
+                          <span>Retry with Auto Smart-Route</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="gemma-recovery-btn"
+                          disabled={isLoading}
+                          onClick={() => {
+                            handleSelectModel('groq');
+                            handleSendMessage(null, { overridePrompt: prevUserPrompt, overrideModel: 'groq' });
+                          }}
+                        >
+                          <Cpu size={13} />
+                          <span>Retry with Groq 120B</span>
+                        </button>
                       </div>
                     );
                   })()}
@@ -6890,63 +6839,6 @@ function App() {
                                 </div>
                               </div>
                               <p className="model-option-desc">{opt.description}</p>
-                              {opt.id === 'gemma' && (() => {
-                                const keyStatus = classifyApiKeyProvider(gemmaApiKey);
-                                return (
-                                  <div
-                                    className="gemma-key-box"
-                                    onClick={(e) => e.stopPropagation()}
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                  >
-                                    <div className="gemma-key-header">
-                                      <span><Key size={11} /> Personal API Key (Optional)</span>
-                                      <div className="gemma-key-actions">
-                                        {gemmaApiKey.trim() && (
-                                          <button
-                                            type="button"
-                                            className="gemma-key-toggle"
-                                            onClick={() => setShowGemmaKey(prev => !prev)}
-                                          >
-                                            {showGemmaKey ? 'Hide' : 'Show'}
-                                          </button>
-                                        )}
-                                        {gemmaApiKey.trim() && (
-                                          <button
-                                            type="button"
-                                            className="gemma-key-clear"
-                                            onClick={() => handleGemmaApiKeyChange('')}
-                                            title="Clear saved Gemma API key"
-                                          >
-                                            Clear
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-                                    <input
-                                      ref={gemmaKeyInputRef}
-                                      type="text"
-                                      name="engibot-byok-api-key"
-                                      data-lpignore="true"
-                                      data-1p-ignore="true"
-                                      spellCheck={false}
-                                      className={`gemma-key-input ${showGemmaKey ? '' : 'masked'}`}
-                                      value={gemmaApiKey}
-                                      onChange={(e) => handleGemmaApiKeyChange(e.target.value)}
-                                      placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-..."
-                                      autoComplete="off"
-                                    />
-                                    {keyStatus.id !== 'empty' ? (
-                                      <div className={`gemma-key-status ${keyStatus.valid ? 'valid' : 'invalid'}`}>
-                                        {keyStatus.valid ? `✓ Detected: ${keyStatus.label}` : '⚠ Paste a full hf_..., nvapi-..., AIza/AQ..., or sk-or-... key'}
-                                      </div>
-                                    ) : (
-                                      <div className="gemma-key-hint">
-                                        Accepts Hugging Face (works everywhere), NVIDIA NIM, Google AI Studio, or OpenRouter keys. Stored locally only.
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })()}
                             </div>
                           );
                         })}

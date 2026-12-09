@@ -333,8 +333,9 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
                 with patch.object(ai_router.requests, "post", side_effect=all_fail_post):
                     ev_notice = list(ai_router.iter_ai_response("Sys", [], "Hi", preferred_provider="gemma", stream=False))
         self.assertEqual(ev_notice[-1][2], "Notice (Google Gemma 4 Edge Core)")
-        self.assertIn("HF_TOKEN", ev_notice[-1][1])
         self.assertIn("User location is not supported", ev_notice[-1][1])
+        self.assertNotIn("Personal API Key", ev_notice[-1][1])
+        self.assertNotIn("HF_TOKEN", ev_notice[-1][1])
         self.assertNotIn('"metadata":{"raw"', ev_notice[-1][1])
 
         summary = ai_router._format_gemma_error_summary([
@@ -362,10 +363,11 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
         mobile_pickers = (ROOT_DIR / "mobile" / "src" / "components" / "PickerModals.js").read_text(encoding="utf-8")
         self.assertIn("id: 'gemma'", web_app)
         self.assertIn("badgeClass: 'badge-gemma'", web_app)
-        self.assertIn("engibot_gemma_api_key", web_app)
+        self.assertNotIn("Personal API Key", web_app)
+        self.assertNotIn("engibot_gemma_api_key", web_app)
         self.assertIn("id: 'gemma'", mobile_cfg)
-        self.assertIn("engibot_gemma_api_key", mobile_app)
-        self.assertIn("onChangeGemmaApiKey", mobile_pickers)
+        self.assertNotIn("engibot_gemma_api_key", mobile_app)
+        self.assertNotIn("onChangeGemmaApiKey", mobile_pickers)
 
     def test_training_edge_preset_and_litert_export_helpers(self):
         self.assertEqual(

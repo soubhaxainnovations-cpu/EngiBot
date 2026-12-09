@@ -1,17 +1,15 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Modal,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { DISCIPLINES, MODEL_OPTIONS, getPalette } from '../constants/config';
-import { classifyApiKeyProvider } from '../utils/formatters';
 
 export function ModelPickerModal({
   visible,
@@ -19,12 +17,8 @@ export function ModelPickerModal({
   isDark,
   selectedModel,
   onSelectModel,
-  gemmaApiKey = '',
-  onChangeGemmaApiKey,
 }) {
   const palette = getPalette(isDark);
-  const [showKey, setShowKey] = useState(false);
-  const keyStatus = classifyApiKeyProvider(gemmaApiKey);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -59,58 +53,6 @@ export function ModelPickerModal({
                     </View>
                     {isSelected && <Ionicons name="checkmark-circle" size={20} color={palette.accent} />}
                   </TouchableOpacity>
-                  {m.id === 'gemma' && onChangeGemmaApiKey && (
-                    <View style={[styles.keyBox, { backgroundColor: palette.surfaceAlt, borderColor: palette.border }]}>
-                      <View style={styles.keyHeader}>
-                        <Text style={[styles.keyLabel, { color: '#0284c7' }]}>
-                          Optional Gemma API Key (HF / NVIDIA / Google / OpenRouter)
-                        </Text>
-                        {Boolean(gemmaApiKey && gemmaApiKey.trim()) && (
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                            <TouchableOpacity onPress={() => setShowKey((prev) => !prev)}>
-                              <Text style={{ color: '#0284c7', fontSize: 11.5, fontWeight: '700' }}>
-                                {showKey ? 'Hide' : 'Show'}
-                              </Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity onPress={() => onChangeGemmaApiKey('')}>
-                              <Text style={{ color: '#ef4444', fontSize: 11.5, fontWeight: '700' }}>Clear</Text>
-                            </TouchableOpacity>
-                          </View>
-                        )}
-                      </View>
-                      <TextInput
-                        value={gemmaApiKey}
-                        onChangeText={onChangeGemmaApiKey}
-                        placeholder="Paste hf_..., nvapi-..., AIza/AQ..., or sk-or-... key"
-                        placeholderTextColor={palette.textMuted}
-                        secureTextEntry={!showKey}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        style={[
-                          styles.keyInput,
-                          {
-                            color: palette.text,
-                            backgroundColor: palette.surface,
-                            borderColor: palette.border,
-                          },
-                        ]}
-                      />
-                      {keyStatus.id !== 'empty' && (
-                        <Text
-                          style={{
-                            color: keyStatus.valid ? '#10b981' : '#d97706',
-                            fontSize: 11,
-                            fontWeight: '700',
-                            marginTop: 5,
-                          }}
-                        >
-                          {keyStatus.valid
-                            ? `✓ Detected: ${keyStatus.label}`
-                            : '⚠ Paste a full hf_..., nvapi-..., AIza/AQ..., or sk-or-... key'}
-                        </Text>
-                      )}
-                    </View>
-                  )}
                 </View>
               );
             })}
@@ -259,15 +201,4 @@ const styles = StyleSheet.create({
   toolRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderBottomWidth: 0.5 },
   toolIcon: { width: 42, height: 42, borderRadius: 21, justifyContent: 'center', alignItems: 'center' },
   toolTitle: { fontSize: 15, fontWeight: '700' },
-  keyBox: {
-    marginLeft: 10,
-    marginRight: 10,
-    marginBottom: 8,
-    padding: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  keyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-  keyLabel: { fontSize: 11.5, fontWeight: '700', flex: 1, marginRight: 8 },
-  keyInput: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 12.5 },
 });

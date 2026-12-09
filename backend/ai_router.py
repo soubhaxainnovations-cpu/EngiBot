@@ -530,7 +530,7 @@ def iter_ai_response(
                 keys.append(gk)
         if not keys:
             if strict:
-                raise Exception("No Google AI Studio (GEMINI_API_KEY) configured. Paste a free AIza... key or use OpenRouter.")
+                raise Exception("No Google AI Studio (GEMINI_API_KEY) configured on the server.")
             return
 
         configured_model = os.getenv("GEMMA_MODEL", os.getenv("GEMINI_MODEL", "")).strip()
@@ -999,18 +999,13 @@ def iter_ai_response(
 
         # Strictly avoid silently switching to Groq 120B when user explicitly selected Gemma 4
         err_summary = _format_gemma_error_summary(gemma_errors)
-        region_hint = (
-            "- **For Site Owners (fix for all users):** Render's server region/IP was blocked by Google (`User location is not supported`). Add a free **`HF_TOKEN`** (`huggingface.co/settings/tokens`) or **`NVIDIA_API_KEY`** in Render → Environment, or move Render to **Oregon (`region: oregon`)**.\n"
-            if google_location_blocked else ""
-        )
         gemma_notice = (
             "⚠️ **Google Gemma 4 (Edge Core) Upstream Temporarily Unavailable**\n\n"
             f"EngiBot did **not** fall back to another model because you explicitly selected **Google Gemma 4 (Edge Core)**.\n\n"
             f"**Reason:** {err_summary}\n\n"
-            "**How to run right now:**\n"
-            f"{region_hint}"
-            "- **In Browser (instant):** Click **Paste Personal API Key** below and paste your `AIza...` / `AQ....` Google AI Studio key (`https://aistudio.google.com/apikey`) or `hf_...` Hugging Face token (`https://huggingface.co/settings/tokens`).\n"
-            "- **Or use another model:** Click **Retry with Auto Smart-Route** or **Retry with Groq 120B** below for an immediate answer."
+            "**What you can do right now:**\n"
+            "- Click **Retry Gemma 4** below to try the Gemma Edge backends again.\n"
+            "- Or switch to **Auto (Smart Route)** or **Groq 120B Flagship** below for an immediate response."
         )
         yield ("delta", gemma_notice)
         yield ("done", gemma_notice, "Notice (Google Gemma 4 Edge Core)", dict(last_meta))
