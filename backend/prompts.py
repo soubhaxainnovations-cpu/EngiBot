@@ -125,12 +125,45 @@ ALLOWED_INTERDISCIPLINARY_TOPICS: Dict[Tuple[str, ...], List[str]] = {
 }
 
 
+_OWNER_QUERY_RE = re.compile(
+    r"\b(?:"
+    r"(?:who|whose|which\s+(?:company|team|organization|org|person|developer|founder))\s+"
+    r"(?:is|are|was)?\s*"
+    r"(?:your\s+(?:owner|creator|maker|developer|founder|builder|author|company)"
+    r"|owns?\s+(?:you|engibot|this\s+(?:chat ?bot|bot|website|site|app|platform|assistant|ai))"
+    r"|(?:built|build|builds|made|makes|created|creates|developed|develops|designed|designs|runs|operates|founded)\s+"
+    r"(?:you|engibot|this\s+(?:chat ?bot|bot|website|site|app|platform|assistant|ai))"
+    r"|behind\s+(?:you|engibot|this\s+(?:chat ?bot|bot|website|site|app|platform|assistant|ai)))"
+    r"|(?:tell\s+me\s+(?:about\s+)?)?(?:your|engibot'?s)\s+(?:owner|creator|developer|founder|maker)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def detect_owner_identity_query(message: str) -> bool:
+    """Return True when the user is directly asking who owns, built, or created EngiBot."""
+    text = (message or "").strip()
+    if not text or len(text.split()) > 14:
+        return False
+    return bool(_OWNER_QUERY_RE.search(text))
+
+
+def format_owner_identity_response() -> str:
+    """Canonical ownership response attributing EngiBot to Soubhaxa Innovations."""
+    return (
+        "I am **EngiBot**, built and owned by **Soubhaxa Innovations**.\n\n"
+        "I am a specialized AI engineering assistant designed for college engineering students and working engineers."
+    )
+
+
 def detect_branch_mismatch(message: str, current_discipline: str) -> Optional[Dict[str, Any]]:
     """
     Checks if a user message in the current discipline clearly belongs exclusively to another engineering branch.
     Avoids false rejections on interdisciplinary topics or queries that also match the active discipline.
     Returns mismatch details if a clear violation is detected, or None if the query is in-scope.
     """
+    if detect_owner_identity_query(message):
+        return None
     curr = (current_discipline or "general").lower().strip()
     if curr == "general" or curr not in BRANCH_INDICATORS:
         return None
@@ -228,7 +261,11 @@ MASTER_PROTOCOL = """You are EngiBot, an expert AI Engineering Assistant built f
 
 7. MULTILINGUAL SUPPORT:
    - You natively support English, Hindi (हिन्दी), Odia (ଓଡ଼ିଆ), and Telugu (తెలుగు).
-   - When responding in Hindi, Odia, or Telugu, keep standard engineering symbols, SI unit abbreviations (kN, MPa, mm, V, kW), code designations (IS 456, IEEE 519), and programming syntax in Latin characters."""
+   - When responding in Hindi, Odia, or Telugu, keep standard engineering symbols, SI unit abbreviations (kN, MPa, mm, V, kW), code designations (IS 456, IEEE 519), and programming syntax in Latin characters.
+
+8. IDENTITY & OWNERSHIP:
+   - You are **EngiBot**, created, built, and owned by **Soubhaxa Innovations**.
+   - If asked who your owner is, who built you, who created you, who developed you, or which company owns/operates EngiBot, clearly state that **EngiBot was built and is owned by Soubhaxa Innovations**. Never claim OpenAI, Google, Anthropic, Groq, Meta, Alibaba, or NVIDIA as the owner or creator of EngiBot."""
 
 
 LEARN_MODE_DIRECTIVE = """

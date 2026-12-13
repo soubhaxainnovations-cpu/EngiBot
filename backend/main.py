@@ -41,7 +41,16 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 security_logger = logging.getLogger("engibot.security")
 
 from mailer import send_otp_email
-from prompts import build_system_prompt, detect_branch_mismatch, format_branch_mismatch_response, DISCIPLINE_METADATA, clean_chatbot_response, repair_mojibake_text
+from prompts import (
+    build_system_prompt,
+    detect_branch_mismatch,
+    format_branch_mismatch_response,
+    detect_owner_identity_query,
+    format_owner_identity_response,
+    DISCIPLINE_METADATA,
+    clean_chatbot_response,
+    repair_mojibake_text,
+)
 import calculators
 from image_generator import generate_image_file, research_engineering_topic
 
@@ -2279,64 +2288,21 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
         "language": active_lang,
     }
 
-    # Content Moderation Guard
-    if runtime_cfg.get("content_moderation", True):
-        mod_issue = detect_moderation_or_injection(processed_message)
-        if mod_issue:
-            fallback_msg = (
-                runtime_cfg.get("fallback_message")
-                or "Request blocked by EngiBot Content Moderation Guard. Please ask a valid engineering question."
-            )
-            ai_msg = _persist_chat_exchange(
-                db,
-                user_id=request.user_id,
-                conv_id=conv.id,
-                conv_discipline=request.discipline,
-                user_msg_fields=user_msg_fields,
-                ai_text=fallback_msg,
-                model_used="Content Moderation Guard",
-                active_mode=active_mode,
-                active_lang=active_lang,
-            )
-            record_ai_usage(
-                db,
-                user_id=request.user_id,
-                conversation_id=conv.id,
-                discipline=disc_key,
-                mode=active_mode,
-                provider="guard",
-                model_name="Content Moderation Guard",
-                latency_ms=2,
-                prompt_tokens=estimate_tokens(processed_message),
-                completion_tokens=estimate_tokens(fallback_msg),
-                status="moderation_blocked",
-                error_message=mod_issue,
-            )
-            return {
-                "blocked": True,
-                "payload": {
-                    "response": fallback_msg,
-                    "message_id": ai_msg.id,
-                    "model_used": "Content Moderation Guard",
-                    "conversation_id": conv.id,
-                    "title": conv.title,
-                    "discipline": conv.discipline,
-                    "mode": active_mode,
-                },
-            }
-
-    # Branch Domain Boundary Guard
-    branch_mismatch = detect_branch_mismatch(processed_message, request.discipline) if enforce_boundary else None
-    if branch_mismatch:
-        refusal_text = format_branch_mismatch_response(branch_mismatch)
+    def _finalize_direct_turn(
+        ai_text: str,
+        model_label: str,
+        provider_name: str,
+        status_label: str,
+        error_note: Optional[str] = None,
+    ) -> Dict[str, Any]:
         ai_msg = _persist_chat_exchange(
             db,
             user_id=request.user_id,
             conv_id=conv.id,
             conv_discipline=request.discipline,
             user_msg_fields=user_msg_fields,
-            ai_text=refusal_text,
-            model_used="Branch Boundary Guard",
+            ai_text=ai_text,
+            model_used=model_label,
             active_mode=active_mode,
             active_lang=active_lang,
         )
@@ -2346,26 +2312,62 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
             conversation_id=conv.id,
             discipline=disc_key,
             mode=active_mode,
-            provider="guard",
-            model_name="Branch Boundary Guard",
-            latency_ms=3,
+            provider=provider_name,
+            model_name=model_label,
+            latency_ms=2,
             prompt_tokens=estimate_tokens(processed_message),
-            completion_tokens=estimate_tokens(refusal_text),
-            status="boundary_blocked",
-            error_message=f"Cross-branch query routed to {branch_mismatch.get('target_discipline')}",
+            completion_tokens=estimate_tokens(ai_text),
+            status=status_label,
+            error_message=error_note,
         )
         return {
             "blocked": True,
             "payload": {
-                "response": refusal_text,
+                "response": ai_text,
                 "message_id": ai_msg.id,
-                "model_used": "Branch Boundary Guard",
+                "model_used": model_label,
                 "conversation_id": conv.id,
                 "title": conv.title,
                 "discipline": conv.discipline,
                 "mode": active_mode,
             },
         }
+
+    # Content Moderation Guard
+    if runtime_cfg.get("content_moderation", True):
+        mod_issue = detect_moderation_or_injection(processed_message)
+        if mod_issue:
+            fallback_msg = (
+                runtime_cfg.get("fallback_message")
+                or "Request blocked by EngiBot Content Moderation Guard. Please ask a valid engineering question."
+            )
+            return _finalize_direct_turn(
+                fallback_msg,
+                "Content Moderation Guard",
+                "guard",
+                "moderation_blocked",
+                mod_issue,
+            )
+
+    # Canonical Ownership & Creator Identity Responder
+    if not request.attachment_url and detect_owner_identity_query(processed_message):
+        return _finalize_direct_turn(
+            format_owner_identity_response(),
+            "EngiBot Identity",
+            "system",
+            "success",
+        )
+
+    # Branch Domain Boundary Guard
+    branch_mismatch = detect_branch_mismatch(processed_message, request.discipline) if enforce_boundary else None
+    if branch_mismatch:
+        return _finalize_direct_turn(
+            format_branch_mismatch_response(branch_mismatch),
+            "Branch Boundary Guard",
+            "guard",
+            "boundary_blocked",
+            f"Cross-branch query routed to {branch_mismatch.get('target_discipline')}",
+        )
 
     # Augment prompt with attachment preview
     augmented_prompt = processed_message

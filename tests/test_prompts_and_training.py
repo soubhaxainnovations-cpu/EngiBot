@@ -83,6 +83,33 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
         self.assertEqual(mock_resp.encoding, "utf-8")
         self.assertIn("It\u2019s working \U0001f680", decoded_lines[0])
 
+    def test_owner_identity_returns_soubhaxa_innovations_and_avoids_false_positives(self):
+        prompt = prompts.build_system_prompt(discipline="cse", mode="learn")
+        self.assertIn("Soubhaxa Innovations", prompt)
+
+        for q in (
+            "who is your owner",
+            "Who owns you?",
+            "who build you",
+            "Who built you?",
+            "who created this chatbot",
+            "who developed EngiBot",
+            "which company owns this website",
+        ):
+            self.assertTrue(prompts.detect_owner_identity_query(q), f"Expected True for: {q}")
+            self.assertIsNone(prompts.detect_branch_mismatch(q, "cse"))
+
+        for non_owner_q in (
+            "How do you build a REST API in Python?",
+            "Who is the product owner in agile methodology?",
+            "Design an M25 RCC slab under IS 456",
+            "who built you and explain Ohm's law for a 12V 6 ohm circuit step by step please",
+        ):
+            self.assertFalse(prompts.detect_owner_identity_query(non_owner_q), f"Expected False for: {non_owner_q}")
+
+        reply = prompts.format_owner_identity_response()
+        self.assertIn("Soubhaxa Innovations", reply)
+
     def test_branch_mismatch_allows_interdisciplinary_and_blocks_unrelated(self):
         # Mechanical student asking about cantilever beam should be allowed
         self.assertIsNone(
