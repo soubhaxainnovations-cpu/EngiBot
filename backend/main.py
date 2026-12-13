@@ -11,7 +11,7 @@ from ai_router import (
     iter_ai_response as _router_iter_ai_response,
     generate_ai_response as _router_generate_ai_response,
 )
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -33,7 +33,9 @@ import re
 import json
 import hmac
 import hashlib
+import shutil
 import struct
+import subprocess
 from urllib.parse import quote, unquote
 from dotenv import load_dotenv
 
@@ -54,6 +56,7 @@ from prompts import (
 import calculators
 from image_generator import generate_image_file, research_engineering_topic
 from web_grounding import needs_live_web_grounding, build_live_grounding_block
+import auto_trainer
 
 
 def _append_live_grounding(raw_query: str, target_prompt: str) -> str:
@@ -382,6 +385,35 @@ class BackupSnapshot(Base):
     encrypted_payload = Column(Text, nullable=False)
     s3_url = Column(String(500), nullable=True)
     created_by = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+class AutoTrainedExample(Base):
+    __tablename__ = "auto_trained_examples"
+    id = Column(Integer, primary_key=True, index=True)
+    sample_hash = Column(String(128), unique=True, index=True, nullable=False)
+    discipline = Column(String(50), default="general", index=True)
+    mode = Column(String(20), default="learn")
+    source = Column(String(40), default="positive_feedback", index=True)
+    source_msg_id = Column(Integer, nullable=True, index=True)
+    question = Column(Text, nullable=False)
+    answer = Column(Text, nullable=False)
+    quality_score = Column(Float, default=0.75)
+    enabled = Column(Integer, default=1, index=True)
+    usage_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class AutoTrainingRun(Base):
+    __tablename__ = "auto_training_runs"
+    id = Column(Integer, primary_key=True, index=True)
+    trigger_type = Column(String(50), default="manual_admin")
+    status = Column(String(30), default="success")
+    collected_count = Column(Integer, default=0)
+    total_dataset_size = Column(Integer, default=0)
+    synthetic_added = Column(Integer, default=0)
+    ollama_synced = Column(Integer, default=0)
+    summary = Column(Text, default="")
+    triggered_by = Column(String(255), default="system")
     created_at = Column(DateTime, default=datetime.utcnow, index=True)
 
 def init_db():
@@ -2151,8 +2183,42 @@ def submit_message_feedback(message_id: int, req: MessageFeedbackRequest, author
         raise HTTPException(status_code=403, detail="Unauthorized to rate this message.")
     val = 1 if req.feedback > 0 else (-1 if req.feedback < 0 else 0)
     msg.feedback = val
+    auto_learned = False
+    if val < 0:
+        db.query(AutoTrainedExample).filter(AutoTrainedExample.source_msg_id == msg.id).update({"enabled": 0})
+    elif val > 0 and msg.role == "ai" and msg.conversation_id:
+        auto_cfg = _get_auto_training_cfg()
+        u_owner = db.query(User).filter(User.id == req.user_id).first()
+        can_learn = (
+            auto_cfg["auto_train_enabled"]
+            and auto_cfg["auto_collect_positive_feedback"]
+            and _user_bool_pref(u_owner, "allow_model_improvement", True)
+        )
+        if can_learn:
+            prev_user_msg = (
+                db.query(ChatMessage)
+                .filter(
+                    ChatMessage.conversation_id == msg.conversation_id,
+                    ChatMessage.role == "user",
+                    ChatMessage.id < msg.id,
+                )
+                .order_by(ChatMessage.id.desc())
+                .first()
+            )
+            if prev_user_msg and prev_user_msg.content:
+                saved_ex, _, _ = _upsert_auto_trained_example(
+                    db,
+                    question=prev_user_msg.content,
+                    answer=msg.content,
+                    discipline=msg.discipline or "general",
+                    mode=getattr(msg, "mode", None) or "learn",
+                    source="positive_feedback",
+                    source_msg_id=msg.id,
+                    min_answer_chars=auto_cfg["min_answer_chars"],
+                )
+                auto_learned = saved_ex is not None
     db.commit()
-    return {"status": "success", "message_id": msg.id, "feedback": msg.feedback}
+    return {"status": "success", "message_id": msg.id, "feedback": msg.feedback, "auto_trained": auto_learned}
 
 def _persist_chat_exchange(
     db: Session,
@@ -2274,6 +2340,15 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
     )
     if not is_legacy_stub:
         effective_system_instruction = f"{effective_system_instruction}\n\n[SESSION CONTEXT]\n{caller_prompt}"
+
+    effective_system_instruction = _append_auto_few_shot(
+        db,
+        query=processed_message,
+        discipline=disc_key,
+        mode=active_mode,
+        system_instruction=effective_system_instruction,
+        runtime_cfg=runtime_cfg,
+    )
 
     recent_msgs = db.query(ChatMessage).filter(
         ChatMessage.conversation_id == conv.id
@@ -4496,6 +4571,7 @@ class AdminConfigUpdate(BaseModel):
     pii_masking: Optional[bool] = None
     content_moderation: Optional[bool] = None
     prompts: Optional[Dict[str, str]] = None
+    auto_training: Optional[Dict[str, Any]] = None
 
 class AdminDoubtUpdate(BaseModel):
     status: str  # 'pending' | 'in_review' | 'resolved'
@@ -4503,6 +4579,14 @@ class AdminDoubtUpdate(BaseModel):
 
 class AdminKBQueryRequest(BaseModel):
     query: str
+
+class AutoTrainRunRequest(BaseModel):
+    distill: bool = False
+    distill_per_topic: int = 1
+    sync_ollama: bool = False
+
+class AutoTrainExampleToggleRequest(BaseModel):
+    enabled: bool
 
 BOT_RUNTIME_CONFIG = {
     "maintenance_mode": False,
@@ -4515,6 +4599,7 @@ BOT_RUNTIME_CONFIG = {
     "boundary_enforcement": True,
     "pii_masking": True,
     "content_moderation": True,
+    "auto_training": dict(auto_trainer.DEFAULT_AUTO_TRAINING_CONFIG),
     "prompts": {
         "cse": "Focus on clean runnable code, dry runs, Big-O time/space complexity tables, DBMS normal forms, OS, and networking.",
         "civil": "Enforce IS 456:2000 Limit State Method, IS 800:2007 steel design, clear SFD/BMD sign conventions, and concrete mix proportions.",
@@ -4525,6 +4610,276 @@ BOT_RUNTIME_CONFIG = {
     }
 }
 
+def _get_auto_training_cfg(runtime_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    cfg_src = runtime_cfg if runtime_cfg is not None else BOT_RUNTIME_CONFIG
+    return auto_trainer.normalize_auto_training_config(cfg_src.get("auto_training"))
+
+def _auto_example_to_dict(row: AutoTrainedExample) -> Dict[str, Any]:
+    return {
+        "id": row.id,
+        "sample_hash": row.sample_hash,
+        "discipline": row.discipline or "general",
+        "mode": row.mode or "learn",
+        "source": row.source or "positive_feedback",
+        "source_msg_id": row.source_msg_id,
+        "question": row.question,
+        "answer": row.answer,
+        "quality_score": float(row.quality_score or 0.75),
+        "enabled": int(row.enabled if row.enabled is not None else 1),
+        "usage_count": int(row.usage_count or 0),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+def _upsert_auto_trained_example(
+    db: Session,
+    *,
+    question: str,
+    answer: str,
+    discipline: str,
+    mode: str,
+    source: str,
+    source_msg_id: Optional[int] = None,
+    min_answer_chars: int = 120,
+) -> tuple[Optional[AutoTrainedExample], bool, str]:
+    cand, reason = auto_trainer.prepare_training_candidate(
+        question=question,
+        answer=answer,
+        discipline=discipline,
+        mode=mode,
+        source=source,
+        min_answer_chars=min_answer_chars,
+    )
+    if not cand:
+        return None, False, reason
+
+    existing = db.query(AutoTrainedExample).filter(AutoTrainedExample.sample_hash == cand["sample_hash"]).first()
+    if existing:
+        existing.answer = cand["answer"]
+        existing.quality_score = max(float(existing.quality_score or 0), cand["quality_score"])
+        existing.enabled = 1
+        if source_msg_id and not existing.source_msg_id:
+            existing.source_msg_id = source_msg_id
+        existing.updated_at = datetime.utcnow()
+        return existing, False, "updated"
+
+    row = AutoTrainedExample(
+        sample_hash=cand["sample_hash"],
+        discipline=cand["discipline"],
+        mode=cand["mode"],
+        source=cand["source"],
+        source_msg_id=source_msg_id,
+        question=cand["question"],
+        answer=cand["answer"],
+        quality_score=cand["quality_score"],
+        enabled=1,
+        usage_count=0,
+    )
+    db.add(row)
+    return row, True, "created"
+
+def _append_auto_few_shot(
+    db: Session,
+    *,
+    query: str,
+    discipline: str,
+    mode: str,
+    system_instruction: str,
+    runtime_cfg: Optional[Dict[str, Any]] = None,
+) -> str:
+    auto_cfg = _get_auto_training_cfg(runtime_cfg)
+    if not (auto_cfg["auto_train_enabled"] and auto_cfg["inject_few_shot_examples"]):
+        return system_instruction
+    try:
+        target_disc = (discipline or "general").strip().lower()
+        rows = (
+            db.query(AutoTrainedExample)
+            .filter(
+                AutoTrainedExample.enabled == 1,
+                AutoTrainedExample.discipline.in_([target_disc, "general"]),
+            )
+            .order_by(AutoTrainedExample.quality_score.desc(), AutoTrainedExample.id.desc())
+            .limit(40)
+            .all()
+        )
+        if not rows:
+            return system_instruction
+        row_map = {r.id: r for r in rows}
+        ranked = auto_trainer.rank_few_shot_examples(
+            query=query,
+            discipline=target_disc,
+            mode=mode,
+            candidates=[_auto_example_to_dict(r) for r in rows],
+            max_examples=auto_cfg["max_few_shot_examples"],
+        )
+        if not ranked:
+            return system_instruction
+        for ex in ranked:
+            obj = row_map.get(ex["id"])
+            if obj is not None:
+                obj.usage_count = int(obj.usage_count or 0) + 1
+        db.commit()
+        block = auto_trainer.format_few_shot_prompt_block(ranked)
+        return f"{system_instruction}\n\n{block}" if block else system_instruction
+    except Exception as err:
+        print(f"[AUTO TRAIN FEW-SHOT WARNING] {err}")
+        return system_instruction
+
+def _sync_local_ollama_if_available() -> bool:
+    ollama_bin = shutil.which("ollama")
+    modelfile_path = Path(__file__).parent / "models" / "Modelfile"
+    gguf_path = Path(__file__).parent / "models" / "custom-model.gguf"
+    if not (ollama_bin and modelfile_path.exists() and gguf_path.exists()):
+        return False
+    model_name = os.getenv("OLLAMA_MODEL", "engibot-model").strip() or "engibot-model"
+    try:
+        proc = subprocess.run(
+            [ollama_bin, "create", model_name, "-f", str(modelfile_path)],
+            cwd=str(modelfile_path.parent),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+def run_automated_training_cycle(
+    db: Session,
+    *,
+    trigger_type: str = "manual_admin",
+    triggered_by: str = "system",
+    distill: bool = False,
+    distill_per_topic: int = 1,
+    sync_ollama: bool = False,
+) -> Dict[str, Any]:
+    """Harvest verified feedback + resolved doubts, rebuild training JSONL sets, and log run."""
+    auto_cfg = _get_auto_training_cfg()
+    min_chars = auto_cfg["min_answer_chars"]
+    newly_added = 0
+    synthetic_added = 0
+
+    if auto_cfg["auto_collect_positive_feedback"]:
+        positive_ai_msgs = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.role == "ai", ChatMessage.feedback > 0)
+            .order_by(ChatMessage.id.asc())
+            .all()
+        )
+        for ai_msg in positive_ai_msgs:
+            owner = db.query(User).filter(User.id == ai_msg.user_id).first() if ai_msg.user_id else None
+            if owner and not _user_bool_pref(owner, "allow_model_improvement", True):
+                continue
+            if not ai_msg.conversation_id:
+                continue
+            user_q = (
+                db.query(ChatMessage)
+                .filter(
+                    ChatMessage.conversation_id == ai_msg.conversation_id,
+                    ChatMessage.role == "user",
+                    ChatMessage.id < ai_msg.id,
+                )
+                .order_by(ChatMessage.id.desc())
+                .first()
+            )
+            if not user_q or not user_q.content:
+                continue
+            _, is_new, _ = _upsert_auto_trained_example(
+                db,
+                question=user_q.content,
+                answer=ai_msg.content,
+                discipline=ai_msg.discipline or "general",
+                mode=getattr(ai_msg, "mode", None) or "learn",
+                source="positive_feedback",
+                source_msg_id=ai_msg.id,
+                min_answer_chars=min_chars,
+            )
+            if is_new:
+                newly_added += 1
+
+    if auto_cfg["auto_learn_resolved_doubts"]:
+        resolved_doubts = (
+            db.query(EscalatedDoubt)
+            .filter(EscalatedDoubt.status == "resolved")
+            .order_by(EscalatedDoubt.id.asc())
+            .all()
+        )
+        for d in resolved_doubts:
+            if not d.question_summary or not d.resolution_notes:
+                continue
+            _, is_new, _ = _upsert_auto_trained_example(
+                db,
+                question=d.question_summary,
+                answer=d.resolution_notes,
+                discipline=d.discipline or "general",
+                mode="learn",
+                source="resolved_doubt",
+                min_answer_chars=min_chars,
+            )
+            if is_new:
+                newly_added += 1
+
+    if distill:
+        try:
+            from training.generate_synthetic_dataset import SYLLABUS_TOPICS
+            topic_cap = max(1, min(2, int(distill_per_topic or 1)))
+            for disc_key, topics in list(SYLLABUS_TOPICS.items())[:3]:
+                for topic in topics[:topic_cap]:
+                    sys_prompt = build_system_prompt(discipline=disc_key, mode="learn", role="student")
+                    q_text = f"Solve and explain a practical engineering problem on {topic} ({disc_key.upper()})."
+                    raw_ans = clean_chatbot_response(generate_ai_response(sys_prompt, [], q_text))
+                    _, is_new, _ = _upsert_auto_trained_example(
+                        db,
+                        question=q_text,
+                        answer=raw_ans,
+                        discipline=disc_key,
+                        mode="learn",
+                        source="synthetic_distilled",
+                        min_answer_chars=min_chars,
+                    )
+                    if is_new:
+                        synthetic_added += 1
+        except Exception as distill_err:
+            print(f"[AUTO TRAIN DISTILL WARNING] {distill_err}")
+
+    db.commit()
+
+    all_rows = db.query(AutoTrainedExample).order_by(AutoTrainedExample.id.desc()).all()
+    dataset_stats = auto_trainer.rebuild_training_jsonl_files(
+        [_auto_example_to_dict(r) for r in all_rows]
+    )
+    ollama_synced = _sync_local_ollama_if_available() if sync_ollama else False
+
+    summary_msg = (
+        f"Collected {newly_added} new feedback/doubt pairs and {synthetic_added} distilled examples; "
+        f"rebuilt dataset with {dataset_stats['total_valid_samples']} total samples "
+        f"({dataset_stats['train_count']} train / {dataset_stats['eval_count']} eval)."
+    )
+    run_entry = AutoTrainingRun(
+        trigger_type=trigger_type,
+        status="success",
+        collected_count=newly_added,
+        total_dataset_size=dataset_stats["total_valid_samples"],
+        synthetic_added=synthetic_added,
+        ollama_synced=1 if ollama_synced else 0,
+        summary=summary_msg,
+        triggered_by=triggered_by,
+    )
+    db.add(run_entry)
+    db.commit()
+    db.refresh(run_entry)
+
+    return {
+        "run_id": run_entry.id,
+        "status": run_entry.status,
+        "trigger_type": trigger_type,
+        "collected_count": newly_added,
+        "synthetic_added": synthetic_added,
+        "ollama_synced": ollama_synced,
+        "dataset": dataset_stats,
+        "summary": summary_msg,
+    }
+
 def load_runtime_config_from_db():
     with SessionLocal() as db:
         rec = db.query(AdminConfigRecord).filter(AdminConfigRecord.config_key == "bot_runtime_config").first()
@@ -4533,6 +4888,8 @@ def load_runtime_config_from_db():
             for k, v in saved.items():
                 if k == "prompts" and isinstance(v, dict):
                     BOT_RUNTIME_CONFIG["prompts"].update(v)
+                elif k == "auto_training" and isinstance(v, dict):
+                    BOT_RUNTIME_CONFIG["auto_training"] = auto_trainer.normalize_auto_training_config(v)
                 elif k in BOT_RUNTIME_CONFIG:
                     BOT_RUNTIME_CONFIG[k] = v
 
@@ -4766,6 +5123,10 @@ def admin_update_config(req: AdminConfigUpdate, admin_email: str = Depends(verif
     if req.prompts is not None:
         BOT_RUNTIME_CONFIG["prompts"].update(req.prompts)
         changed_fields.append("prompts_updated")
+    if req.auto_training is not None:
+        merged_auto = {**BOT_RUNTIME_CONFIG.get("auto_training", {}), **req.auto_training}
+        BOT_RUNTIME_CONFIG["auto_training"] = auto_trainer.normalize_auto_training_config(merged_auto)
+        changed_fields.append("auto_training_updated")
 
     save_runtime_config_to_db(db, admin_email)
     action_name = "MAINTENANCE_TOGGLE" if req.maintenance_mode is not None and len(changed_fields) == 1 else "CONFIG_UPDATE"
@@ -4917,9 +5278,23 @@ def admin_update_doubt(doubt_id: int, req: AdminDoubtUpdate, admin_email: str = 
     doubt.status = req.status
     if req.resolution_notes is not None:
         doubt.resolution_notes = req.resolution_notes.strip()
+    auto_learned = False
+    if doubt.status == "resolved" and doubt.question_summary and doubt.resolution_notes:
+        auto_cfg = _get_auto_training_cfg()
+        if auto_cfg["auto_train_enabled"] and auto_cfg["auto_learn_resolved_doubts"]:
+            saved_ex, _, _ = _upsert_auto_trained_example(
+                db,
+                question=doubt.question_summary,
+                answer=doubt.resolution_notes,
+                discipline=doubt.discipline or "general",
+                mode="learn",
+                source="resolved_doubt",
+                min_answer_chars=auto_cfg["min_answer_chars"],
+            )
+            auto_learned = saved_ex is not None
     db.commit()
     record_admin_audit(admin_email, "RESOLVE_DOUBT", f"Updated ENG-DOUBT-{doubt.id:04d} status to '{doubt.status}'", target=f"Doubt #{doubt.id}", db=db)
-    return {"status": "success", "id": doubt.id, "doubt_status": doubt.status}
+    return {"status": "success", "id": doubt.id, "doubt_status": doubt.status, "auto_trained": auto_learned}
 
 @app.get("/api/admin/billing")
 def admin_get_billing(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
@@ -5256,5 +5631,147 @@ def admin_security_summary(admin_email: str = Depends(verify_admin_token), db: S
         "revoked_token_count": revoked_count,
         "recent_events": events_copy,
     }
+
+
+@app.get("/api/admin/auto-training")
+def admin_get_auto_training_status(admin_email: str = Depends(verify_admin_token), db: Session = Depends(get_db)):
+    examples = db.query(AutoTrainedExample).order_by(AutoTrainedExample.updated_at.desc(), AutoTrainedExample.id.desc()).limit(100).all()
+    runs = db.query(AutoTrainingRun).order_by(AutoTrainingRun.created_at.desc(), AutoTrainingRun.id.desc()).limit(25).all()
+    all_rows = db.query(AutoTrainedExample).all()
+
+    by_discipline: Dict[str, int] = {}
+    by_source: Dict[str, int] = {}
+    enabled_count = 0
+    for row in all_rows:
+        d_key = (row.discipline or "general").lower()
+        s_key = row.source or "positive_feedback"
+        by_discipline[d_key] = by_discipline.get(d_key, 0) + 1
+        by_source[s_key] = by_source.get(s_key, 0) + 1
+        if row.enabled:
+            enabled_count += 1
+
+    positive_rated_total = db.query(ChatMessage).filter(ChatMessage.role == "ai", ChatMessage.feedback > 0).count()
+    resolved_doubts_total = db.query(EscalatedDoubt).filter(EscalatedDoubt.status == "resolved").count()
+    merged_preview = auto_trainer.collect_merged_chatml_samples([_auto_example_to_dict(r) for r in all_rows])
+
+    return {
+        "config": _get_auto_training_cfg(),
+        "stats": {
+            "total_examples": len(all_rows),
+            "enabled_examples": enabled_count,
+            "positive_rated_messages": positive_rated_total,
+            "resolved_doubts": resolved_doubts_total,
+            "merged_dataset_samples": len(merged_preview),
+            "by_discipline": by_discipline,
+            "by_source": by_source,
+        },
+        "examples": [_auto_example_to_dict(r) for r in examples],
+        "runs": [
+            {
+                "id": r.id,
+                "trigger_type": r.trigger_type,
+                "status": r.status,
+                "collected_count": r.collected_count,
+                "total_dataset_size": r.total_dataset_size,
+                "synthetic_added": r.synthetic_added,
+                "ollama_synced": bool(r.ollama_synced),
+                "summary": r.summary,
+                "triggered_by": r.triggered_by,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in runs
+        ],
+    }
+
+
+@app.post("/api/admin/auto-training/run")
+def admin_run_auto_training(
+    req: Optional[AutoTrainRunRequest] = None,
+    admin_email: str = Depends(verify_admin_token),
+    db: Session = Depends(get_db),
+):
+    body = req or AutoTrainRunRequest()
+    result = run_automated_training_cycle(
+        db,
+        trigger_type="manual_admin",
+        triggered_by=admin_email,
+        distill=body.distill,
+        distill_per_topic=body.distill_per_topic,
+        sync_ollama=body.sync_ollama,
+    )
+    record_admin_audit(
+        admin_email,
+        "AUTO_TRAIN_RUN",
+        result["summary"],
+        target="Auto-Training Engine",
+        db=db,
+    )
+    return result
+
+
+@app.patch("/api/admin/auto-training/examples/{example_id}")
+def admin_toggle_auto_trained_example(
+    example_id: int,
+    req: AutoTrainExampleToggleRequest,
+    admin_email: str = Depends(verify_admin_token),
+    db: Session = Depends(get_db),
+):
+    row = db.query(AutoTrainedExample).filter(AutoTrainedExample.id == example_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Auto-trained example not found.")
+    row.enabled = 1 if req.enabled else 0
+    row.updated_at = datetime.utcnow()
+    db.commit()
+    record_admin_audit(
+        admin_email,
+        "AUTO_TRAIN_TOGGLE",
+        f"Set auto-trained example #{row.id} enabled={bool(row.enabled)}",
+        target=f"Example #{row.id}",
+        db=db,
+    )
+    return {"status": "success", "example": _auto_example_to_dict(row)}
+
+
+@app.delete("/api/admin/auto-training/examples/{example_id}")
+def admin_delete_auto_trained_example(
+    example_id: int,
+    admin_email: str = Depends(verify_admin_token),
+    db: Session = Depends(get_db),
+):
+    row = db.query(AutoTrainedExample).filter(AutoTrainedExample.id == example_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Auto-trained example not found.")
+    db.delete(row)
+    db.commit()
+    record_admin_audit(
+        admin_email,
+        "AUTO_TRAIN_DELETE",
+        f"Deleted auto-trained example #{example_id}",
+        target=f"Example #{example_id}",
+        db=db,
+    )
+    return {"status": "success", "deleted_id": example_id}
+
+
+@app.get("/api/admin/auto-training/export")
+def admin_export_auto_training_jsonl(
+    admin_email: str = Depends(verify_admin_token),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(AutoTrainedExample).filter(AutoTrainedExample.enabled == 1).order_by(AutoTrainedExample.id.asc()).all()
+    merged = auto_trainer.collect_merged_chatml_samples([_auto_example_to_dict(r) for r in rows])
+    jsonl_body = auto_trainer.render_jsonl_text(merged)
+    record_admin_audit(
+        admin_email,
+        "AUTO_TRAIN_EXPORT",
+        f"Exported {len(merged)} validated ChatML auto-training samples",
+        target="Auto-Training JSONL",
+        db=db,
+    )
+    return PlainTextResponse(
+        content=jsonl_body,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="engibot_auto_trained.jsonl"'},
+    )
 
 

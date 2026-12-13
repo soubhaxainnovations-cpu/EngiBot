@@ -490,6 +490,11 @@ function App() {
   // Module 7: Billing & Usage State
   const [adminBillingData, setAdminBillingData] = useState(null)
 
+  // Module 8: Automated Self-Learning & Training State
+  const [adminAutoTrainData, setAdminAutoTrainData] = useState(null)
+  const [adminAutoTrainRunning, setAdminAutoTrainRunning] = useState(false)
+  const [adminAutoTrainSaving, setAdminAutoTrainSaving] = useState(false)
+
   // Countdown timer for Admin OTP resend
   useEffect(() => {
     let timer;
@@ -731,6 +736,7 @@ function App() {
               boundary_enforcement: data.config.boundary_enforcement ?? true,
               pii_masking: data.config.pii_masking ?? true,
               content_moderation: data.config.content_moderation ?? true,
+              auto_training: data.config.auto_training || {},
               prompts: data.config.prompts || {}
             });
           }
@@ -793,6 +799,10 @@ function App() {
             setAdminConfigForm(prev => ({ ...prev, ...cfgData.config, prompts: cfgData.config.prompts || {} }));
           }
         }
+      } else if (tabToFetch === 'autotrain') {
+        const res = await fetch(`${API_BASE}/api/admin/auto-training`, { headers });
+        if (checkUnauthorized(res)) return;
+        if (res.ok) setAdminAutoTrainData(await res.json());
       }
     } catch (err) {
       console.error("Failed to fetch admin data:", err);
@@ -841,6 +851,136 @@ function App() {
       setAdminActionNotice({ type: 'error', message: 'Error saving configuration.' });
     } finally {
       setAdminConfigSaving(false);
+    }
+  };
+
+  const handleRunAutoTrain = async (distill = false) => {
+    setAdminAutoTrainRunning(true);
+    setAdminActionNotice(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/auto-training/run`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({ distill: !!distill, distill_per_topic: 1, sync_ollama: false })
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
+      const data = await res.json();
+      if (res.ok) {
+        setAdminActionNotice({ type: 'success', message: data.summary || 'Auto-training cycle completed.' });
+        await fetchAdminData('autotrain', adminToken);
+      } else {
+        setAdminActionNotice({ type: 'error', message: data.detail || 'Auto-training cycle failed.' });
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Network error running auto-training cycle.' });
+    } finally {
+      setAdminAutoTrainRunning(false);
+    }
+  };
+
+  const handleSaveAutoTrainSettings = async () => {
+    const cfg = adminAutoTrainData?.config || {};
+    setAdminAutoTrainSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/config`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({ auto_training: cfg })
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
+      const data = await res.json();
+      if (res.ok) {
+        setAdminActionNotice({ type: 'success', message: 'Auto-training settings saved.' });
+        if (data.config?.auto_training) {
+          setAdminAutoTrainData(prev => (prev ? { ...prev, config: data.config.auto_training } : prev));
+        }
+      } else {
+        setAdminActionNotice({ type: 'error', message: data.detail || 'Failed to save auto-training settings.' });
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Error saving auto-training settings.' });
+    } finally {
+      setAdminAutoTrainSaving(false);
+    }
+  };
+
+  const handleToggleAutoExample = async (exampleId, nextEnabled) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/auto-training/examples/${exampleId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${adminToken}`
+        },
+        body: JSON.stringify({ enabled: !!nextEnabled })
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
+      if (res.ok) {
+        await fetchAdminData('autotrain', adminToken);
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Failed to update example state.' });
+    }
+  };
+
+  const handleDeleteAutoExample = async (exampleId) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/auto-training/examples/${exampleId}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${adminToken}` }
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
+      if (res.ok) {
+        setAdminActionNotice({ type: 'success', message: `Deleted auto-trained example #${exampleId}.` });
+        await fetchAdminData('autotrain', adminToken);
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Failed to delete auto-trained example.' });
+    }
+  };
+
+  const handleDownloadAutoTrainJsonl = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/auto-training/export`, {
+        headers: { 'Authorization': `Bearer ${adminToken}` }
+      });
+      if (res.status === 401) {
+        handleAdminAuthExpired();
+        return;
+      }
+      if (res.ok) {
+        const text = await res.text();
+        const blob = new Blob([text], { type: 'application/x-ndjson' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `engibot_auto_trained_${new Date().toISOString().slice(0, 10)}.jsonl`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        setAdminActionNotice({ type: 'success', message: 'Auto-trained ChatML JSONL dataset exported.' });
+      }
+    } catch {
+      setAdminActionNotice({ type: 'error', message: 'Failed to export auto-trained JSONL dataset.' });
     }
   };
 
@@ -3341,6 +3481,14 @@ function App() {
                 <CreditCard size={16} />
                 <span>Billing & System</span>
               </button>
+              <button
+                type="button"
+                className={`admin-tab-item ${adminTab === 'autotrain' ? 'active' : ''}`}
+                onClick={() => handleSwitchAdminTab('autotrain')}
+              >
+                <Sparkles size={16} />
+                <span>Auto-Training</span>
+              </button>
             </div>
 
             {/* Action Notice Toast */}
@@ -4899,6 +5047,242 @@ function App() {
                     <span className="sys-label">Inference Error Rate</span>
                     <strong className="sys-value">{adminPerformanceData?.metrics?.error_rate_pct ?? 0}%</strong>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* ========================================================
+               TAB 8: AUTOMATED SELF-LEARNING & TRAINING CENTER
+               ======================================================== */}
+            {adminTab === 'autotrain' && (
+              <div className="admin-tab-pane">
+                <div className="admin-conv-toolbar" style={{ flexWrap: 'wrap', gap: '10px' }}>
+                  <div>
+                    <h4 className="admin-section-heading" style={{ margin: 0 }}>Automated Self-Learning & Training Center</h4>
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      Continuously learns from verified thumbs-up responses & resolved doubts into live few-shot prompts and JSONL fine-tuning sets.
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginLeft: 'auto' }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={adminAutoTrainRunning}
+                      onClick={() => handleRunAutoTrain(false)}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.55rem 1rem' }}
+                    >
+                      <RefreshCw size={14} className={adminAutoTrainRunning ? 'spinner' : ''} />
+                      <span>{adminAutoTrainRunning ? 'Training Sync Running...' : 'Run Auto-Train Sync'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="admin-btn-export"
+                      disabled={adminAutoTrainRunning}
+                      onClick={() => handleRunAutoTrain(true)}
+                    >
+                      <Sparkles size={14} />
+                      <span>Sync + Distill New Data</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="admin-btn-export"
+                      onClick={handleDownloadAutoTrainJsonl}
+                    >
+                      <Download size={14} />
+                      <span>Export JSONL</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Auto-Training Metrics */}
+                <div className="admin-sys-grid" style={{ marginTop: '1rem' }}>
+                  <div className="admin-sys-item">
+                    <span className="sys-label">Auto-Learned Examples</span>
+                    <strong className="sys-value">{adminAutoTrainData?.stats?.total_examples ?? 0}</strong>
+                  </div>
+                  <div className="admin-sys-item">
+                    <span className="sys-label">Active for Few-Shot Injection</span>
+                    <strong className="sys-value">{adminAutoTrainData?.stats?.enabled_examples ?? 0}</strong>
+                  </div>
+                  <div className="admin-sys-item">
+                    <span className="sys-label">Merged Dataset Samples</span>
+                    <strong className="sys-value">{adminAutoTrainData?.stats?.merged_dataset_samples ?? 0}</strong>
+                  </div>
+                  <div className="admin-sys-item">
+                    <span className="sys-label">Positive Rated Messages</span>
+                    <strong className="sys-value">{adminAutoTrainData?.stats?.positive_rated_messages ?? 0}</strong>
+                  </div>
+                </div>
+
+                {/* Automated Learning Rules */}
+                <div className="admin-graph-card" style={{ marginTop: '1.25rem' }}>
+                  <div className="admin-graph-card-header">
+                    <div>
+                      <h5>Automated Training Pipeline Policy</h5>
+                      <p>Controls real-time feedback harvesting, doubt promotion, and few-shot inference adaptation</p>
+                    </div>
+                    <Sparkles size={18} className="kpi-icon blue" />
+                  </div>
+                  <div className="admin-config-toggles">
+                    {[
+                      {
+                        key: 'auto_train_enabled',
+                        title: 'Enable Automated Self-Learning Pipeline',
+                        desc: 'Master switch controlling automatic candidate extraction and dataset synchronization.'
+                      },
+                      {
+                        key: 'auto_collect_positive_feedback',
+                        title: 'Auto-Learn from Verified Thumbs-Up Responses',
+                        desc: 'Promotes positively rated Q&A turns (respecting user model-improvement privacy opt-out); thumbs-down automatically deactivates stale entries.'
+                      },
+                      {
+                        key: 'auto_learn_resolved_doubts',
+                        title: 'Auto-Learn from Resolved Doubt Tickets',
+                        desc: 'Captures administrator doubt resolutions into verified engineering training examples.'
+                      },
+                      {
+                        key: 'inject_few_shot_examples',
+                        title: 'Live In-Context Few-Shot Adaptation',
+                        desc: 'Automatically ranks and attaches relevant verified examples to guide live inference quality.'
+                      },
+                    ].map(opt => (
+                      <label key={opt.key} className="admin-toggle-row">
+                        <input
+                          type="checkbox"
+                          checked={!!adminAutoTrainData?.config?.[opt.key]}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setAdminAutoTrainData(prev => ({
+                              ...(prev || {}),
+                              config: { ...(prev?.config || {}), [opt.key]: checked }
+                            }));
+                          }}
+                        />
+                        <div>
+                          <strong>{opt.title}</strong>
+                          <p>{opt.desc}</p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.9rem' }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={adminAutoTrainSaving}
+                      onClick={handleSaveAutoTrainSettings}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.55rem 1.2rem' }}
+                    >
+                      <CheckCircle2 size={14} />
+                      <span>{adminAutoTrainSaving ? 'Saving Rules...' : 'Save Auto-Training Rules'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Learned Examples Table */}
+                <h4 className="admin-section-heading" style={{ marginTop: '1.35rem' }}>Auto-Learned Examples ({adminAutoTrainData?.examples?.length ?? 0})</h4>
+                <div className="admin-table-container">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Branch / Source</th>
+                        <th>Question &amp; Verified Solution</th>
+                        <th>Score</th>
+                        <th>Uses</th>
+                        <th>Status</th>
+                        <th style={{ textAlign: 'right' }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {!adminAutoTrainData?.examples?.length ? (
+                        <tr>
+                          <td colSpan={6} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-secondary)' }}>
+                            No auto-learned examples yet. Thumbs-up chat replies, resolved doubts, or clicking Run Auto-Train Sync will populate verified samples here.
+                          </td>
+                        </tr>
+                      ) : (
+                        adminAutoTrainData.examples.slice(0, 40).map(ex => (
+                          <tr key={ex.id}>
+                            <td>
+                              <strong style={{ textTransform: 'uppercase', fontSize: '0.8rem' }}>{ex.discipline}</strong>
+                              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{ex.source}</div>
+                            </td>
+                            <td style={{ maxWidth: '420px' }}>
+                              <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>{ex.question?.slice(0, 120)}</div>
+                              <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                                {ex.answer?.slice(0, 140)}...
+                              </div>
+                            </td>
+                            <td>{Math.round((ex.quality_score || 0) * 100)}%</td>
+                            <td>{ex.usage_count ?? 0}</td>
+                            <td>
+                              <span className={`status-pill ${ex.enabled ? 'active' : 'suspended'}`}>
+                                {ex.enabled ? 'Active' : 'Paused'}
+                              </span>
+                            </td>
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <button
+                                type="button"
+                                className="admin-btn-export"
+                                style={{ padding: '4px 8px', fontSize: '0.75rem', marginRight: '6px' }}
+                                onClick={() => handleToggleAutoExample(ex.id, !ex.enabled)}
+                              >
+                                {ex.enabled ? 'Pause' : 'Enable'}
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-btn-export"
+                                style={{ padding: '4px 8px', fontSize: '0.75rem', color: '#ef4444' }}
+                                onClick={() => handleDeleteAutoExample(ex.id)}
+                                title="Delete example"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Run History */}
+                <h4 className="admin-section-heading" style={{ marginTop: '1.35rem' }}>Recent Auto-Training Runs</h4>
+                <div className="admin-table-container">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th>Timestamp</th>
+                        <th>Trigger</th>
+                        <th>Collected</th>
+                        <th>Distilled</th>
+                        <th>Total Dataset</th>
+                        <th>Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {!adminAutoTrainData?.runs?.length ? (
+                        <tr>
+                          <td colSpan={6} style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--text-secondary)' }}>
+                            No training sync runs recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        adminAutoTrainData.runs.map(r => (
+                          <tr key={r.id}>
+                            <td style={{ fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
+                              {r.created_at ? new Date(r.created_at).toLocaleString() : 'Just now'}
+                            </td>
+                            <td><code>{r.trigger_type}</code></td>
+                            <td>+{r.collected_count}</td>
+                            <td>+{r.synthetic_added}</td>
+                            <td>{r.total_dataset_size}</td>
+                            <td style={{ fontSize: '0.8rem' }}>{r.summary}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}

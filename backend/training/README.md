@@ -1,6 +1,17 @@
 # EngiBot Custom Model Training & Evaluation Guide
 
-This directory contains everything needed to train a **custom, ChatGPT-quality engineering model** (`engibot-model`) and run it locally via Ollama or deploy it alongside EngiBot.
+This directory contains everything needed to train and continuously auto-improve a **custom, ChatGPT-quality engineering model** (`engibot-model`) and run it locally via Ollama or deploy it alongside EngiBot.
+
+## 0. Automated Self-Learning & Scheduled Training
+EngiBot automatically learns from verified thumbs-up feedback (`feedback = +1`, respecting each user's model-improvement opt-out toggle) and resolved Admin doubts:
+- **Live Few-Shot Learning:** Approved solutions are ranked at query time and injected cleanly into the system context.
+- **One-Command / Scheduled Dataset + Training Cycle:**
+
+```cmd
+backend\.venv\Scripts\python.exe backend\training\auto_train.py --distill --train-lora --export-gguf --deploy-ollama
+```
+
+Pass `--daemon --interval-hours 24` for continuous daily retraining, or trigger syncs and export merged JSONL archives directly inside the **Admin Control Center -> Auto-Training** tab.
 
 ## 1. Build the Curated Dataset
 Generates `backend/training/data/engibot_train.jsonl` and `engibot_eval.jsonl` using the exact `build_system_prompt()` format used at runtime:
