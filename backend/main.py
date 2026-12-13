@@ -53,6 +53,17 @@ from prompts import (
 )
 import calculators
 from image_generator import generate_image_file, research_engineering_topic
+from web_grounding import needs_live_web_grounding, build_live_grounding_block
+
+
+def _append_live_grounding(raw_query: str, target_prompt: str) -> str:
+    """Attach fresh web-search snippets when the query seeks recent or post-cutoff information."""
+    if not needs_live_web_grounding(raw_query):
+        return target_prompt
+    grounding = build_live_grounding_block(raw_query)
+    if not grounding:
+        return target_prompt
+    return f"{target_prompt.rstrip()}\n\n{grounding}"
 
 # Directory for user-uploaded images, videos, and files
 UPLOAD_DIR = Path(__file__).parent / "uploads"
@@ -2433,6 +2444,8 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
                 f"Please provide a comprehensive technical breakdown of this schematic, including component ratings, operating principles, and standard citations.]"
             )
 
+    augmented_prompt = _append_live_grounding(raw_msg, augmented_prompt)
+
     return {
         "blocked": False,
         "conv_id": conv.id,
@@ -3084,7 +3097,7 @@ def get_model_status():
         },
         "claude": {
             "configured": bool(os.getenv("ANTHROPIC_API_KEY")),
-            "model": os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+            "model": os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
         },
         "gemma": build_gemma_status(),
         "email_service": {
@@ -4261,10 +4274,10 @@ def admin_get_performance(admin_email: str = Depends(verify_admin_token), db: Se
         ),
         _provider_stats(
             "gemini",
-            "Google Gemma 4 / 3 (Edge Core)",
+            "Google Gemma 4 (Edge Core)",
             os.getenv(
                 "GEMMA_MODEL",
-                "gemma-3-27b-it" if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")) else "google/gemma-4-31b-it:free",
+                "gemma-4-31b-it" if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")) else "google/gemma-4-31b-it:free",
             ),
             bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("OPENROUTER_API_KEY")),
             "128,000 tokens",

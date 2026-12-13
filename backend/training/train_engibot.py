@@ -1,7 +1,7 @@
 """
 EngiBot QLoRA Fine-Tuning & Dual Edge Export Pipeline (GGUF + LiteRT-LM)
-Fine-tunes an open-weights instruction model (Qwen2.5-3B-Instruct for Ollama desktop/server
-or Google Gemma Edge Core via --edge-preset) on backend/training/data/engibot_train.jsonl so it
+Fine-tunes an open-weights instruction model (Qwen3.5-4B for Ollama desktop/server
+or Google Gemma 4 Edge Core via --edge-preset) on backend/training/data/engibot_train.jsonl so it
 adopts EngiBot's structured engineering format, KaTeX math, tables, and SI units.
 
 Exports:
@@ -11,7 +11,7 @@ Exports:
 Requires a CUDA GPU (works cleanly on Google Colab T4 16GB or local NVIDIA GPU).
 
 Usage:
-    python backend/training/train_engibot.py --base-model Qwen/Qwen2.5-3B-Instruct --epochs 3 --export-gguf
+    python backend/training/train_engibot.py --base-model unsloth/Qwen3.5-4B --epochs 3 --export-gguf
     python backend/training/train_engibot.py --edge-preset --epochs 3 --export-litert
 """
 import argparse
@@ -28,8 +28,8 @@ DEFAULT_OUTPUT_DIR = TRAINING_DIR / "checkpoints" / "engibot-lora"
 DEFAULT_MERGED_DIR = TRAINING_DIR / "checkpoints" / "engibot-merged"
 DEFAULT_GGUF_DIR = TRAINING_DIR.parent / "models"
 DEFAULT_LITERT_DIR = TRAINING_DIR.parent / "models" / "litert"
-DEFAULT_BASE_MODEL = "Qwen/Qwen2.5-3B-Instruct"
-EDGE_GALLERY_BASE_MODEL = "google/gemma-3-1b-it"
+DEFAULT_BASE_MODEL = "unsloth/Qwen3.5-4B"
+EDGE_GALLERY_BASE_MODEL = "google/gemma-4-E4B-it"
 
 
 def resolve_base_model(base_model: str, edge_preset: bool = False) -> str:

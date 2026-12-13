@@ -11,6 +11,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import ai_router
 import prompts
+import web_grounding
 from training.build_dataset import get_curated_seed_samples, validate_sample
 
 
@@ -27,6 +28,9 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
         self.assertIn("CHATGPT-GRADE CLARITY", learn_prompt)
         self.assertIn("ACTIVE MODE: LEARN MODE", learn_prompt)
         self.assertIn("BPUT", learn_prompt)
+        self.assertIn("[TEMPORAL CONTEXT]", learn_prompt)
+        self.assertIn(web_grounding.get_current_date_str(), learn_prompt)
+        self.assertIn("TEMPORAL & UP-TO-DATE DATA ACCURACY", learn_prompt)
 
         work_prompt = prompts.build_system_prompt(
             discipline="civil",
@@ -112,6 +116,37 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
         self.assertNotIn("@", reply)
         self.assertNotIn("gmail.com", reply.lower())
         self.assertIn("Do not display or invent contact information", prompt)
+
+    def test_temporal_and_live_web_grounding(self):
+        for fresh_q in (
+            "What is the latest Python release version?",
+            "Compare Gemini 4 and Qwen 3.8 models in 2026",
+            "What are recent GATE 2027 civil syllabus updates?",
+        ):
+            self.assertTrue(web_grounding.needs_live_web_grounding(fresh_q), f"Expected True for: {fresh_q}")
+
+        for static_q in (
+            "hi",
+            "Derive Bernoulli equation for steady incompressible flow",
+            "Calculate bending moment for a 20 kN cantilever beam of span 4m",
+        ):
+            self.assertFalse(web_grounding.needs_live_web_grounding(static_q), f"Expected False for: {static_q}")
+
+        sample_html = (
+            '<div class="result"><h2 class="result__title">'
+            '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.python.org%2Fdownloads%2F">Python 3.15.3</a>'
+            '</h2><a class="result__snippet"><b>Python</b> 3.15.3 released Dec 8, 2026.</a></div>'
+        )
+        parsed = web_grounding._parse_duckduckgo_html(sample_html, max_results=2)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["title"], "Python 3.15.3")
+        self.assertEqual(parsed[0]["url"], "https://www.python.org/downloads/")
+        self.assertIn("Python 3.15.3 released Dec 8, 2026.", parsed[0]["snippet"])
+
+        block = web_grounding.build_live_grounding_block("latest python", results=parsed)
+        self.assertIn("LIVE WEB & UPDATED DATA GROUNDING", block)
+        self.assertIn("Python 3.15.3", block)
+        self.assertIn("https://www.python.org/downloads/", block)
 
     def test_branch_mismatch_allows_interdisciplinary_and_blocks_unrelated(self):
         # Mechanical student asking about cantilever beam should be allowed

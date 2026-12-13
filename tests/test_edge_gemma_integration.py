@@ -372,7 +372,7 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
     def test_training_edge_preset_and_litert_export_helpers(self):
         self.assertEqual(
             train_engibot.resolve_base_model(train_engibot.DEFAULT_BASE_MODEL, edge_preset=True),
-            "google/gemma-3-1b-it",
+            "google/gemma-4-E4B-it",
         )
         self.assertEqual(
             train_engibot.resolve_base_model("google/gemma-4-E2B-it", edge_preset=True),
@@ -403,6 +403,30 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
                     out = train_engibot.export_litert_edge_bundle(merged_dir, litert_dir)
             self.assertEqual(out, bundle_file)
             mock_run.assert_called_once()
+
+    def test_updated_2026_models_and_openrouter_fallbacks(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            calls.append((url, json["model"]))
+            if json["model"] in ("cohere/north-mini-code:free",):
+                return _mock_error_response(404, "Deprecated model")
+            return _mock_json_response("Muse Ember answer")
+
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test-key", "GROQ_API_KEY": ""}, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_post):
+                ev = list(
+                    ai_router.iter_ai_response(
+                        "System",
+                        [],
+                        "Write binary search in Python",
+                        preferred_provider="cohere-code",
+                        stream=False,
+                    )
+                )
+        self.assertEqual(calls[0][1], "meta/muse-ember-1.1:free")
+        self.assertEqual(ev[-1][2], "Meta Muse Ember 1.1 Code")
+        self.assertNotIn("cohere/north-mini-code:free", [m for _, m in calls])
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ AI_MODELS = {
     },
     "qwen": {
         "id": "qwen/qwen3.8-27b",
-        "name": "Qwen 27B Reasoning",
+        "name": "Qwen 3.8 27B Reasoning",
         "provider": "groq",
         "desc": "Mathematical and structural engineering analysis"
     },
@@ -54,6 +54,12 @@ AI_MODELS = {
         "name": "Nemotron 3.5 Cloud",
         "provider": "openrouter",
         "desc": "High-throughput cloud engineering model"
+    },
+    "muse": {
+        "id": "meta/muse-ember-1.1:free",
+        "name": "Meta Muse Ember 1.1",
+        "provider": "openrouter",
+        "desc": "1M context coding & technical schematic synthesis"
     },
     "omni": {
         "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",

@@ -3,8 +3,16 @@ EngiBot System Prompts Module
 Composites Master Protocol, Branch Technical Directives, Mode Directives, User Context,
 Branch Domain Boundary & Scope Enforcement, and Safe Output Normalization.
 """
+from datetime import datetime, timezone
 import re
 from typing import Optional, Dict, Any, List, Tuple
+
+try:
+    from web_grounding import get_current_date_str
+except ImportError:
+    def get_current_date_str(now: Optional[datetime] = None) -> str:
+        dt = now or datetime.now(timezone.utc)
+        return f"{dt.strftime('%B')} {dt.day}, {dt.year}"
 
 DISCIPLINE_METADATA = {
     "cse": {
@@ -266,7 +274,11 @@ MASTER_PROTOCOL = """You are EngiBot, an expert AI Engineering Assistant built f
 8. IDENTITY & OWNERSHIP:
    - You are **EngiBot**, created, built, and owned by **Soubhaxa Innovations**.
    - If asked who your owner is, who built you, who created you, who developed you, or which company owns/operates EngiBot, clearly state that **EngiBot was built and is owned by Soubhaxa Innovations**. Never claim OpenAI, Google, Anthropic, Groq, Meta, Alibaba, or NVIDIA as the owner or creator of EngiBot.
-   - Do not display or invent contact information (no email addresses, phone numbers, physical addresses, or support links) for Soubhaxa Innovations or EngiBot."""
+   - Do not display or invent contact information (no email addresses, phone numbers, physical addresses, or support links) for Soubhaxa Innovations or EngiBot.
+
+9. TEMPORAL & UP-TO-DATE DATA ACCURACY:
+   - Always treat the active `[TEMPORAL CONTEXT]` date and any attached `[LIVE WEB & UPDATED DATA GROUNDING]` snippets as authoritative over older pre-training cutoffs.
+   - Use current 2026 software, language, framework, AI model, hardware, and engineering code revisions; do not present deprecated 2023/2024 versions or superseded figures as latest."""
 
 
 LEARN_MODE_DIRECTIVE = """
@@ -493,7 +505,11 @@ If the user asks a question that clearly belongs exclusively to another engineer
 
     sections.append(mode_directive)
 
-    context_lines = []
+    context_lines = [
+        f"[TEMPORAL CONTEXT]\n"
+        f"- Current Date: {get_current_date_str()}\n"
+        f"- Knowledge Guidance: Provide up-to-date answers aligned with 2026 versions, benchmarks, and standards; prioritize live search snippets when provided."
+    ]
     if (role or "student").lower() == "student":
         context_lines.append(
             f"[STUDENT PROFILE]\n"

@@ -53,14 +53,14 @@ const MODEL_OPTIONS = [
   },
   {
     id: 'qwen',
-    name: 'Qwen 27B Deep Reasoning',
-    shortName: 'Qwen 27B',
+    name: 'Qwen 3.8 27B Deep Reasoning',
+    shortName: 'Qwen 3.8 27B',
     subtitle: 'Groq Engine • qwen/qwen3.8-27b',
     icon: Cpu,
     color: '#ec4899',
     badge: '🧠 Deep Math & Logic',
     badgeClass: 'badge-qwen',
-    description: 'Specialized mathematical, algorithmic, and engineering structural derivation model.'
+    description: 'Latest Qwen 3.8 27B engine for mathematical, algorithmic, and structural derivations.'
   },
   {
     id: 'gemma',
@@ -97,25 +97,25 @@ const MODEL_OPTIONS = [
   },
   {
     id: 'cohere-code',
-    name: 'Cohere Mini Code',
-    shortName: 'Cohere Code',
-    subtitle: 'OpenRouter • Code & Syntax',
+    name: 'Meta Muse Ember 1.1 Code',
+    shortName: 'Muse Code',
+    subtitle: 'OpenRouter • meta/muse-ember-1.1:free',
     icon: FileText,
     color: '#8b5cf6',
     badge: '💻 Algorithms & Code',
     badgeClass: 'badge-cohere',
-    description: 'Optimized for Python, C++, Java, MATLAB, Verilog, SQL, and algorithm design.'
+    description: '1M-context free coding & agentic engine for Python, C++, Java, MATLAB, Verilog, and SQL.'
   },
   {
     id: 'openrouter',
     name: 'Nemotron 3.5 Cloud',
     shortName: 'Nemotron 3.5',
-    subtitle: 'OpenRouter • Cloud Throughput',
+    subtitle: 'OpenRouter • Lightning / Super VL',
     icon: Globe,
     color: '#3b82f6',
     badge: '🌐 Cloud Throughput',
     badgeClass: 'badge-openrouter',
-    description: 'High-throughput cloud backup. Great for conceptual explanations & syllabus Q&A.'
+    description: 'Latest Nemotron 3.5 Lightning & Super VL cloud models for conceptual explanations & Q&A.'
   },
   {
     id: 'ollama',
@@ -3869,11 +3869,12 @@ function App() {
                               <>
                                 <option value="auto">Auto-Select (Groq 120B Flagship with OpenRouter Backup)</option>
                                 <option value="groq">Groq 120B (openai/gpt-oss-120b)</option>
-                                <option value="qwen">Qwen 3 32B (Groq LPU)</option>
-                                <option value="nemotron-ultra">NVIDIA Nemotron 3.5 Ultra (OpenRouter)</option>
-                                <option value="nemotron-omni">NVIDIA Nemotron 3.5 Nano VL (OpenRouter)</option>
-                                <option value="cohere-code">Cohere Command A Reasoning (OpenRouter)</option>
-                                <option value="openrouter">OpenRouter Cloud Backup</option>
+                                <option value="qwen">Qwen 3.8 27B (Groq LPU)</option>
+                                <option value="gemma">Google Gemma 4 (Edge Gallery Core)</option>
+                                <option value="nemotron-ultra">NVIDIA Nemotron 3 Ultra 550B (OpenRouter)</option>
+                                <option value="nemotron-omni">NVIDIA Nemotron 3 Nano Omni 30B (OpenRouter)</option>
+                                <option value="cohere-code">Meta Muse Ember 1.1 Code (OpenRouter)</option>
+                                <option value="openrouter">Nemotron 3.5 Cloud (Lightning / Super VL)</option>
                                 <option value="ollama">EngiBot Custom (Ollama Local)</option>
                               </>
                             )}
@@ -7375,7 +7376,7 @@ function App() {
                 {[
                   { id: 'auto', label: '⚡ Auto (Optimal)', desc: 'Automatically selects best model for branch' },
                   { id: 'groq', label: '⚡ Groq 120B Flagship', desc: '120B ultra-fast technical reasoning' },
-                  { id: 'qwen', label: '🧠 Qwen 27B Reasoning', desc: 'Mathematical & logic derivations' },
+                  { id: 'qwen', label: '🧠 Qwen 3.8 27B Reasoning', desc: 'Mathematical & logic derivations' },
                   { id: 'nemotron', label: '🌐 Nemotron 3.5 Cloud', desc: 'High-throughput cloud architecture' },
                 ].map(m => (
                   <button
