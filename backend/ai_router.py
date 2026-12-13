@@ -218,6 +218,21 @@ def _format_gemma_error_summary(gemma_errors: List[str]) -> str:
     return " | ".join(cleaned)
 
 
+def _iter_utf8_lines(res):
+    """Decode streaming HTTP lines strictly as UTF-8 instead of requests' ISO-8859-1 fallback."""
+    try:
+        res.encoding = "utf-8"
+    except Exception:
+        pass
+    for raw_line in res.iter_lines(decode_unicode=False):
+        if raw_line is None:
+            continue
+        if isinstance(raw_line, bytes):
+            yield raw_line.decode("utf-8", errors="replace")
+        else:
+            yield str(raw_line)
+
+
 def _format_provider_label(provider: str, model_name: str) -> str:
     m_lower = (model_name or "").lower()
     if provider == "groq":
@@ -434,6 +449,10 @@ def iter_ai_response(
                     }
                     t_start = time.perf_counter()
                     res = requests.post(url, headers=headers, json=payload, timeout=timeout_val, stream=stream)
+                    try:
+                        res.encoding = "utf-8"
+                    except Exception:
+                        pass
                     if res.status_code != 200:
                         last_error = f"{norm_provider.upper()} {model_name} HTTP {res.status_code}: {res.text[:160]}"
                         print(f"[{norm_provider.upper()} WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
@@ -474,7 +493,7 @@ def iter_ai_response(
 
                     collected = []
                     usage_obj = None
-                    for raw_line in res.iter_lines(decode_unicode=True):
+                    for raw_line in _iter_utf8_lines(res):
                         if not raw_line:
                             continue
                         line = raw_line.strip()
@@ -593,6 +612,10 @@ def iter_ai_response(
                             res = res_v4
                         except Exception:
                             pass
+                    try:
+                        res.encoding = "utf-8"
+                    except Exception:
+                        pass
                     if res.status_code != 200:
                         last_error = f"GEMINI {model_name} HTTP {res.status_code}: {res.text[:180]}"
                         print(f"[GEMINI WARNING] {last_error} (Key: ...{key[-6:] if len(key)>=6 else '***'}).")
@@ -627,7 +650,7 @@ def iter_ai_response(
 
                     collected = []
                     usage_obj = None
-                    for raw_line in res.iter_lines(decode_unicode=True):
+                    for raw_line in _iter_utf8_lines(res):
                         if not raw_line:
                             continue
                         line = raw_line.strip()
@@ -700,6 +723,10 @@ def iter_ai_response(
         }
         t_start = time.perf_counter()
         res = requests.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload, timeout=60, stream=stream)
+        try:
+            res.encoding = "utf-8"
+        except Exception:
+            pass
         if res.status_code != 200:
             raise Exception(f"Claude API Error ({res.status_code}): {res.text}")
 
@@ -714,7 +741,7 @@ def iter_ai_response(
 
         collected = []
         usage_obj = {}
-        for raw_line in res.iter_lines(decode_unicode=True):
+        for raw_line in _iter_utf8_lines(res):
             if not raw_line:
                 continue
             line = raw_line.strip()
@@ -755,6 +782,10 @@ def iter_ai_response(
         }
         t_start = time.perf_counter()
         res = requests.post(f"{ollama_base_url}/api/chat", json=payload, timeout=(2.5, 90), stream=stream)
+        try:
+            res.encoding = "utf-8"
+        except Exception:
+            pass
         if res.status_code != 200:
             raise Exception(f"Ollama Error ({res.status_code}): {res.text}")
 
@@ -770,7 +801,7 @@ def iter_ai_response(
 
         collected = []
         usage_obj = {}
-        for raw_line in res.iter_lines(decode_unicode=True):
+        for raw_line in _iter_utf8_lines(res):
             if not raw_line:
                 continue
             try:

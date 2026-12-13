@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import { Copy, Check } from 'lucide-react'
+import { repairMojibakeText } from '../../mobile/src/utils/formatters'
 import 'katex/dist/katex.min.css'
 
 const isSafeHref = (rawHref) => {
@@ -20,7 +21,7 @@ const isSafeHref = (rawHref) => {
 
 const normalizeMarkdownMath = (text) => {
   if (!text) return ''
-  let cleaned = String(text)
+  let cleaned = repairMojibakeText(text)
     .replace(/\r\n/g, '\n')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<think>[\s\S]*$/gi, '')
@@ -69,7 +70,7 @@ function CodeBlock({ language, value }) {
   )
 }
 
-export default function ChatMessageMarkdown({ content }) {
+const ChatMessageMarkdown = memo(function ChatMessageMarkdown({ content }) {
   const normalized = normalizeMarkdownMath(content)
   if (!normalized) return null
 
@@ -118,4 +119,6 @@ export default function ChatMessageMarkdown({ content }) {
       </ReactMarkdown>
     </div>
   )
-}
+})
+
+export default ChatMessageMarkdown

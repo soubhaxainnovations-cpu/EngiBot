@@ -11,7 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { MONO_FONT, getPalette } from '../constants/config';
 import { copyOrShareText } from '../utils/share';
-import { formatLatexToUnicode, isSafeExternalUrl } from '../utils/formatters';
+import { formatLatexToUnicode, isSafeExternalUrl, repairMojibakeText } from '../utils/formatters';
 
 function renderInlineTokens(lineText, baseColor, palette) {
   const regex = /(\[[^\]]+\]\(https?:\/\/[^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\$[^$\n]+\$|\\\([^)]+\\\))/g;
@@ -208,7 +208,7 @@ export default function FormattedAIMessage({ content, isDark, textStyle }) {
   const palette = getPalette(isDark);
   const baseColor = palette.text;
 
-  const cleaned = String(content || '')
+  const cleaned = repairMojibakeText(content)
     .replace(/\r\n/g, '\n')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<think>[\s\S]*$/gi, '')

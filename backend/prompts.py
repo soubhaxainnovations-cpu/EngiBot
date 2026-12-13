@@ -283,17 +283,41 @@ def _convert_latex_delimiters_outside_code(text: str) -> str:
     return "".join(parts)
 
 
+_UTF8_MOJIBAKE_RE = re.compile(
+    r"(?:[\u00c2-\u00df][\u0080-\u00bf]|[\u00e0-\u00ef][\u0080-\u00bf]{2}|[\u00f0-\u00f4][\u0080-\u00bf]{3})+"
+)
+_C1_CONTROL_RE = re.compile(r"[\u0080-\u009f]+")
+
+
+def repair_mojibake_text(text: str) -> str:
+    """Recover UTF-8 text corrupted by ISO-8859-1 decoding and remove orphan C1 control bytes."""
+    if not text:
+        return ""
+    out = str(text)
+    if _UTF8_MOJIBAKE_RE.search(out):
+        def _decode_chunk(match: re.Match) -> str:
+            chunk = match.group(0)
+            try:
+                return chunk.encode("latin-1").decode("utf-8")
+            except UnicodeError:
+                return chunk
+
+        out = _UTF8_MOJIBAKE_RE.sub(_decode_chunk, out)
+    return _C1_CONTROL_RE.sub("", out)
+
+
 def clean_chatbot_response(text: str) -> str:
     """
     Normalizes LLM output for ChatGPT-style Markdown + KaTeX rendering:
     - Removes leaked <think>...</think> reasoning blocks.
+    - Repairs UTF-8/ISO-8859-1 mojibake and strips stray unrenderable C1 control glyphs.
     - Normalizes line endings and standardizes \\[...\\] / \\(...\\) math delimiters for KaTeX.
     - Preserves all Markdown headings, bold/italic, tables, lists, code blocks, braces {}, *, //, --, and LaTeX.
     """
     if not text:
         return ""
 
-    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = repair_mojibake_text(text).replace("\r\n", "\n").replace("\r", "\n")
 
     # Remove closed and unclosed <think>...</think> reasoning traces emitted by reasoning models
     cleaned = re.sub(r'<think>[\s\S]*?</think>', '', cleaned, flags=re.IGNORECASE)

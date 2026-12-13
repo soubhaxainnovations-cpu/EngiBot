@@ -41,7 +41,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 security_logger = logging.getLogger("engibot.security")
 
 from mailer import send_otp_email
-from prompts import build_system_prompt, detect_branch_mismatch, format_branch_mismatch_response, DISCIPLINE_METADATA, clean_chatbot_response
+from prompts import build_system_prompt, detect_branch_mismatch, format_branch_mismatch_response, DISCIPLINE_METADATA, clean_chatbot_response, repair_mojibake_text
 import calculators
 from image_generator import generate_image_file, research_engineering_topic
 
@@ -2677,7 +2677,7 @@ def chat_stream(request: ChatRequest, authorization: Optional[str] = Header(None
 
     return StreamingResponse(
         event_generator(),
-        media_type="text/event-stream",
+        media_type="text/event-stream; charset=utf-8",
         headers={
             "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
@@ -2987,7 +2987,7 @@ def get_conversation_messages(conversation_id: int, authorization: Optional[str]
             {
                 "id": m.id,
                 "role": m.role,
-                "content": m.content,
+                "content": repair_mojibake_text(m.content) if m.content else m.content,
                 "timestamp": m.timestamp,
                 "discipline": m.discipline,
                 "model": getattr(m, "model", None),
@@ -3036,7 +3036,7 @@ def get_history(user_id: int, discipline: str = None, authorization: Optional[st
     return [
         {
             "role": m.role,
-            "content": m.content,
+            "content": repair_mojibake_text(m.content) if m.content else m.content,
             "timestamp": m.timestamp,
             "attachment_url": getattr(m, "attachment_url", None),
             "attachment_type": getattr(m, "attachment_type", None),

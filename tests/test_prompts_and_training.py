@@ -2,12 +2,14 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT_DIR / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+import ai_router
 import prompts
 from training.build_dataset import get_curated_seed_samples, validate_sample
 
@@ -60,6 +62,26 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
         self.assertIn("int x = 2 * 3; // inline comment", cleaned)
         self.assertIn("x--;", cleaned)
         self.assertIn("return 0; // \\(not math inside code\\)", cleaned)
+
+    def test_repair_mojibake_and_utf8_stream_decoding(self):
+        broken = (
+            "That\u00e2\u0080\u0099s a funny way! \u00f0\u009f\u0098\u0084 "
+            "If you\u00e2\u0080\u0099d like more help\u00e2\u0080\u0094let me know \u0085!"
+        )
+        healed = prompts.clean_chatbot_response(broken)
+        self.assertEqual(healed, "That\u2019s a funny way! \U0001f604 If you\u2019d like more help\u2014let me know !")
+        # Legitimate non-ASCII prose and math must remain untouched
+        self.assertEqual(prompts.repair_mojibake_text("caf\u00e9 \u00eatre na\u00efve 100\u00b0 \u00b1 2 \u03b8"), "caf\u00e9 \u00eatre na\u00efve 100\u00b0 \u00b1 2 \u03b8")
+
+        mock_resp = MagicMock()
+        mock_resp.encoding = "ISO-8859-1"
+        mock_resp.iter_lines.return_value = [
+            'data: {"choices":[{"delta":{"content":"It\u2019s working \U0001f680"}}]}'.encode("utf-8"),
+            b"data: [DONE]",
+        ]
+        decoded_lines = list(ai_router._iter_utf8_lines(mock_resp))
+        self.assertEqual(mock_resp.encoding, "utf-8")
+        self.assertIn("It\u2019s working \U0001f680", decoded_lines[0])
 
     def test_branch_mismatch_allows_interdisciplinary_and_blocks_unrelated(self):
         # Mechanical student asking about cantilever beam should be allowed

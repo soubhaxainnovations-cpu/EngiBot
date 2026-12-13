@@ -272,8 +272,30 @@ const GREEK_AND_SYMBOLS = [
 const SUPERSCRIPTS = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '-': '⁻', '+': '⁺' };
 const SUBSCRIPTS = { '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉', 'n': 'ₙ', 'i': 'ᵢ', 'k': 'ₖ' };
 
+const UTF8_MOJIBAKE_RE = /(?:[\u00c2-\u00df][\u0080-\u00bf]|[\u00e0-\u00ef][\u0080-\u00bf]{2}|[\u00f0-\u00f4][\u0080-\u00bf]{3})+/g;
+
+export function repairMojibakeText(input) {
+  if (!input) return '';
+  let out = String(input);
+  if (UTF8_MOJIBAKE_RE.test(out)) {
+    UTF8_MOJIBAKE_RE.lastIndex = 0;
+    out = out.replace(UTF8_MOJIBAKE_RE, (chunk) => {
+      try {
+        let pct = '';
+        for (let i = 0; i < chunk.length; i += 1) {
+          pct += `%${chunk.charCodeAt(i).toString(16).padStart(2, '0')}`;
+        }
+        return decodeURIComponent(pct);
+      } catch {
+        return chunk;
+      }
+    });
+  }
+  return out.replace(/[\u0080-\u009f]+/g, '');
+}
+
 export function formatLatexToUnicode(input) {
-  let out = String(input || '');
+  let out = repairMojibakeText(input);
   // Convert nested \frac{a}{b} (2 passes handles simple nested fractions cleanly)
   for (let i = 0; i < 2; i += 1) {
     out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');

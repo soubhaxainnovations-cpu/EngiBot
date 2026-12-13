@@ -9,6 +9,7 @@ import {
   parseDeepLinkUrl,
   parseIntArray,
   parseNumberField,
+  repairMojibakeText,
   streamChatViaXHR,
 } from '../mobile/src/utils/formatters.js';
 
@@ -158,4 +159,10 @@ test('parseDeepLinkUrl, buildWebHandoffUrl, and isSafeExternalUrl validate Web <
     buildWebHandoffUrl('https://engibot.pages.dev'),
     'https://engibot.pages.dev/'
   );
+});
+
+test('repairMojibakeText recovers UTF-8 decoded as ISO-8859-1 and strips C1 NOGLYPH boxes', () => {
+  const broken = 'That\u00e2\u0080\u0099s a funny way! \u00f0\u009f\u0098\u0084 it\u00e2\u0080\u0094or\u0080question';
+  assert.equal(repairMojibakeText(broken), 'That\u2019s a funny way! \u{1F604} it\u2014orquestion');
+  assert.equal(repairMojibakeText('caf\u00e9 \u00eatre 25\u00b0 \u00b1 1 \u03b8'), 'caf\u00e9 \u00eatre 25\u00b0 \u00b1 1 \u03b8');
 });
