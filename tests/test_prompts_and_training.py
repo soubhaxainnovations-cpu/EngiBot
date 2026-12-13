@@ -109,6 +109,9 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
 
         reply = prompts.format_owner_identity_response()
         self.assertIn("Soubhaxa Innovations", reply)
+        self.assertNotIn("@", reply)
+        self.assertNotIn("gmail.com", reply.lower())
+        self.assertIn("Do not display or invent contact information", prompt)
 
     def test_branch_mismatch_allows_interdisciplinary_and_blocks_unrelated(self):
         # Mechanical student asking about cantilever beam should be allowed

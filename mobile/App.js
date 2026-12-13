@@ -117,7 +117,6 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [fullNameInput, setFullNameInput] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
   const [regDiscipline, setRegDiscipline] = useState('cse');
   const [regMode, setRegMode] = useState('learn');
   const [countdown, setCountdown] = useState(0);
@@ -615,7 +614,6 @@ export default function App() {
           name: fullNameInput.trim(),
           email: emailInput.trim().toLowerCase(),
           dob: '2001-01-01',
-          phone_number: phoneInput.trim() || '9999999999',
           username: usernameInput.trim(),
           password: passwordInput.trim(),
           discipline: regDiscipline,
@@ -1115,8 +1113,6 @@ export default function App() {
           setNewPasswordInput={setNewPasswordInput}
           fullNameInput={fullNameInput}
           setFullNameInput={setFullNameInput}
-          phoneInput={phoneInput}
-          setPhoneInput={setPhoneInput}
           regDiscipline={regDiscipline}
           setRegDiscipline={setRegDiscipline}
           regMode={regMode}

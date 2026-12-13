@@ -35,8 +35,6 @@ export default function AuthScreen({
   setNewPasswordInput,
   fullNameInput,
   setFullNameInput,
-  phoneInput,
-  setPhoneInput,
   regDiscipline,
   setRegDiscipline,
   regMode,
@@ -268,14 +266,6 @@ export default function AuthScreen({
                 onChangeText={setEmailInput}
                 keyboardType="email-address"
                 autoCapitalize="none"
-              />
-              <TextInput
-                style={inputStyle}
-                placeholder="Phone Number (Optional)"
-                placeholderTextColor={palette.textMuted}
-                value={phoneInput}
-                onChangeText={setPhoneInput}
-                keyboardType="phone-pad"
               />
               <TextInput
                 style={inputStyle}

@@ -3,7 +3,7 @@ import {
   Bot, User, Send, Key,
   Cpu, HardHat, Radio, Zap, Wrench, MessageSquare, LogOut,
   Mail, ShieldCheck, ArrowRight, ArrowLeft, RefreshCw, AlertCircle, CheckCircle2, Edit3, Sparkles, UserPlus,
-  Plus, Trash2, Check, X, Layers, ChevronDown, Globe, Calendar, Phone,
+  Plus, Trash2, Check, X, Layers, ChevronDown, Globe, Calendar,
   Paperclip, Mic, MicOff, Volume2, VolumeX, FileText, Image, Video, Download,
   BookOpen, Briefcase, Calculator, GraduationCap, FileCheck, Award,
   Shield, BarChart3, Users, Search, Power, Clock, TrendingUp, Lock,
@@ -322,7 +322,6 @@ function App() {
     fullName: '',
     email: '',
     dob: '',
-    phone: '',
     username: '',
     password: '',
     discipline: 'cse',
@@ -656,7 +655,7 @@ function App() {
       if (res.ok) {
         const data = await res.json();
         setIsAdminAuthenticated(true);
-        setAdminAuthEmail(data.email || data.admin_email || 'soubhaxainnovations@gmail.com');
+        setAdminAuthEmail(data.email || data.admin_email || 'Administrator');
         return true;
       } else {
         setIsAdminAuthenticated(false);
@@ -976,7 +975,7 @@ function App() {
     if (e) e.preventDefault();
     const cleanMail = adminEmailInput.trim().toLowerCase();
     if (cleanMail !== 'soubhaxainnovations@gmail.com') {
-      setAdminAuthAlert({ type: 'error', message: 'Access Denied: Only soubhaxainnovations@gmail.com is authorized.' });
+      setAdminAuthAlert({ type: 'error', message: 'Access Denied: Only the authorized administrator email is permitted.' });
       return;
     }
     setAdminAuthLoading(true);
@@ -991,7 +990,7 @@ function App() {
       if (res.ok) {
         setAdminLoginStep('otp');
         setAdminCountdown(60);
-        setAdminAuthAlert({ type: 'success', message: '6-digit Admin OTP sent to soubhaxainnovations@gmail.com' });
+        setAdminAuthAlert({ type: 'success', message: '6-digit Admin OTP sent to your registered administrator email.' });
       } else {
         setAdminAuthAlert({ type: 'error', message: data.detail || 'Failed to dispatch admin OTP.' });
       }
@@ -1061,7 +1060,7 @@ function App() {
         setAdminToken(token);
         try { localStorage.setItem('engibot_admin_token', token); } catch { }
         setIsAdminAuthenticated(true);
-        setAdminAuthEmail(data.admin?.email || data.email || data.admin_email || 'soubhaxainnovations@gmail.com');
+        setAdminAuthEmail(data.admin?.email || data.email || data.admin_email || 'Administrator');
         setAdminAuthAlert(null);
         setAdminLoginStep('email');
         setAdminOtpInput('');
@@ -1998,7 +1997,7 @@ function App() {
           setAdminLoginStep('otp')
           setAdminCountdown(60)
           setShowAdminModal(true)
-          setAdminAuthAlert({ type: 'success', message: 'Administrator OTP sent to soubhaxainnovations@gmail.com. Complete Dual-Factor authentication (OTP + MFA).' })
+          setAdminAuthAlert({ type: 'success', message: 'Administrator OTP sent to your registered email. Complete Dual-Factor authentication (OTP + MFA).' })
         } else {
           setAuthAlert({ type: 'error', text: data.detail || 'Failed to dispatch administrator OTP.' })
         }
@@ -2160,14 +2159,12 @@ function App() {
     const domFullName = form?.elements?.fullName?.value || document.getElementById('reg-fullName')?.value || ''
     const domEmail = form?.elements?.email?.value || document.getElementById('reg-email')?.value || ''
     const domDob = form?.elements?.dob?.value || document.getElementById('dob')?.value || ''
-    const domPhone = form?.elements?.phone?.value || document.getElementById('reg-phone')?.value || ''
     const domUsername = form?.elements?.username?.value || document.getElementById('reg-username')?.value || ''
     const domPassword = form?.elements?.password?.value || document.getElementById('reg-password')?.value || ''
 
     const fullName = (regFormData.fullName || domFullName || '').trim()
     const email = (regFormData.email || domEmail || '').trim().toLowerCase()
     const dob = (regFormData.dob || domDob || '').trim()
-    const phone = (regFormData.phone || domPhone || '').trim()
     const username = (regFormData.username || domUsername || '').trim()
     const password = (regFormData.password || domPassword || '').trim()
     const discipline = registerBranch || regFormData.discipline || 'cse'
@@ -2204,10 +2201,6 @@ function App() {
       return
     }
 
-    if (!phone) {
-      highlightField('reg-phone', 'Please enter your Phone Number.')
-      return
-    }
     if (!username) {
       highlightField('reg-username', 'Please choose a Username.')
       return
@@ -2222,7 +2215,6 @@ function App() {
     const payload = {
       name: fullName,
       dob,
-      phone_number: phone,
       email,
       username,
       password,
@@ -2310,7 +2302,6 @@ function App() {
     const payload = {
       name: (regFormData.fullName || '').trim(),
       dob: regFormData.dob,
-      phone_number: (regFormData.phone || '').trim(),
       email: (regFormData.email || '').trim().toLowerCase(),
       username: (regFormData.username || '').trim(),
       password: (regFormData.password || '').trim(),
@@ -3019,10 +3010,6 @@ function App() {
               </div>
               <h3>Administrator Portal</h3>
               <p>Dual-Factor Authentication Required (OTP & MFA)</p>
-              <div className="admin-email-pill">
-                <Mail size={13} />
-                <span>soubhaxainnovations@gmail.com</span>
-              </div>
             </div>
 
             {adminAuthAlert && (
@@ -3050,7 +3037,7 @@ function App() {
                       type="email"
                       value={adminEmailInput}
                       onChange={(e) => setAdminEmailInput(e.target.value)}
-                      placeholder="soubhaxainnovations@gmail.com"
+                      placeholder="Enter administrator email"
                       required
                     />
                   </div>
@@ -3074,7 +3061,7 @@ function App() {
                   <span className="step-tag">Step 2: Master MFA</span>
                 </div>
                 <p className="admin-step-desc">
-                  A 6-digit one-time code has been sent to <strong>soubhaxainnovations@gmail.com</strong>.
+                  A 6-digit one-time code has been sent to your registered administrator email.
                 </p>
                 <div className="input-group">
                   <label>6-Digit Email Verification Code</label>
@@ -3269,7 +3256,7 @@ function App() {
               <div className="admin-dash-controls">
                 <div className="admin-user-pill">
                   <span className="admin-dot pulse-green"></span>
-                  <span className="admin-mail-text">{adminAuthEmail || 'soubhaxainnovations@gmail.com'}</span>
+                  <span className="admin-mail-text">{adminAuthEmail || 'Administrator'}</span>
                   <span className="admin-role-tag">Super Admin</span>
                 </div>
                 <button
@@ -4748,7 +4735,7 @@ function App() {
                             </td>
                             <td>
                               <strong style={{ fontSize: '0.85rem', color: 'var(--text-primary)' }}>
-                                {log.admin_user || 'soubhaxainnovations@gmail.com'}
+                                {log.admin_user || 'Super Admin'}
                               </strong>
                             </td>
                             <td>
@@ -5832,22 +5819,6 @@ function App() {
               </div>
 
               <div className="input-group">
-                <label htmlFor="reg-phone" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Phone size={14} /> Phone Number <span style={{ color: '#ef4444' }}>*</span>
-                </label>
-                <input
-                  id="reg-phone"
-                  name="phone"
-                  type="tel"
-                  placeholder="Phone Number"
-                  value={regFormData.phone}
-                  onChange={(e) => setRegFormData(prev => ({ ...prev, phone: e.target.value }))}
-                  required
-                  autoComplete="tel"
-                />
-              </div>
-
-              <div className="input-group">
                 <label htmlFor="reg-username" className="input-label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <User size={14} /> Choose Username <span style={{ color: '#ef4444' }}>*</span>
                 </label>
@@ -6299,7 +6270,7 @@ function App() {
                 onClick={() => {
                   if (!isAdminAuthenticated) {
                     setAdminLoginStep('email');
-                    setAdminEmailInput('soubhaxainnovations@gmail.com');
+                    setAdminEmailInput(user?.email || '');
                     setAdminOtpInput('');
                     setAdminMfaInput('');
                     setAdminMfaToken('');

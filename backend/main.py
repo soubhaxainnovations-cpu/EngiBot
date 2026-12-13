@@ -1175,7 +1175,7 @@ class HandoffExchangeRequest(BaseModel):
 class UserRegister(BaseModel):
     name: str
     dob: str
-    phone_number: str
+    phone_number: Optional[str] = None
     email: Optional[str] = None
     username: str
     password: str
@@ -1185,7 +1185,7 @@ class UserRegister(BaseModel):
 class RegisterSendOTPRequest(BaseModel):
     name: str
     dob: str
-    phone_number: str
+    phone_number: Optional[str] = None
     email: str
     username: str
     password: str
@@ -1195,7 +1195,7 @@ class RegisterSendOTPRequest(BaseModel):
 class RegisterVerifyOTPRequest(BaseModel):
     name: str
     dob: str
-    phone_number: str
+    phone_number: Optional[str] = None
     email: str
     username: str
     password: str
@@ -1501,7 +1501,7 @@ def register(auth: UserRegister, db: Session = Depends(get_db)):
     new_user = User(
         name=auth.name,
         dob=dob_date,
-        phone_number=auth.phone_number,
+        phone_number=(auth.phone_number or "").strip() or None,
         email=email_clean,
         username=auth.username,
         password=hash_password(auth.password.strip()),
@@ -1629,7 +1629,7 @@ def register_verify_otp(req: RegisterVerifyOTPRequest, db: Session = Depends(get
     new_user = User(
         name=req.name.strip(),
         dob=dob_date,
-        phone_number=req.phone_number.strip(),
+        phone_number=(req.phone_number or "").strip() or None,
         email=email_clean,
         username=username_clean,
         password=hash_password(req.password.strip()),
@@ -2807,13 +2807,13 @@ def privacy_policy():
   <p>EngiBot provides AI-powered engineering assistance, deterministic calculations, and exam preparation tools across Web and Android (<code>com.engibot.app</code>).</p>
   <h2>1. Information We Collect</h2>
   <ul>
-    <li>Account details provided at sign-up or OTP sign-in (name, username, email address, phone number, selected engineering discipline, and mode preference).</li>
+    <li>Account details provided at sign-up or OTP sign-in (name, username, email address, selected engineering discipline, and mode preference).</li>
     <li>Chat messages, calculator logs, escalated doubt tickets, and user feedback ratings stored to preserve session history.</li>
   </ul>
   <h2>2. How We Use Information</h2>
   <p>Data is used solely to authenticate accounts, deliver discipline-specific engineering answers, remember conversation history, and monitor platform reliability. Automated PII redaction protects sensitive patterns inside stored telemetry.</p>
-  <h2>3. Contact &amp; Account Deletion</h2>
-  <p>To request account or data deletion, contact <a href="mailto:soubhaxainnovations@gmail.com">soubhaxainnovations@gmail.com</a>.</p>
+  <h2>3. Account &amp; Data Controls</h2>
+  <p>Signed-in users can review and export stored account archives from the Account Portal inside EngiBot Web or Mobile.</p>
 </body>
 </html>"""
     )
@@ -4088,7 +4088,6 @@ def admin_get_users(admin_email: str = Depends(verify_admin_token), db: Session 
             "name": u.name or u.username,
             "username": u.username,
             "email": u.email,
-            "phone_number": getattr(u, "phone_number", ""),
             "discipline": disc,
             "preferred_mode": pmode,
             "role": getattr(u, "role", "student") or "student",
