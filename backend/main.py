@@ -57,6 +57,7 @@ import calculators
 from image_generator import generate_image_file, research_engineering_topic
 from web_grounding import needs_live_web_grounding, build_live_grounding_block
 import auto_trainer
+import media_analyzer
 
 
 def _append_live_grounding(raw_query: str, target_prompt: str) -> str:
@@ -1120,7 +1121,12 @@ async def edge_security_middleware(request: Request, call_next):
         # 1. Request Payload Size Guard
         content_len_raw = request.headers.get("content-length")
         if content_len_raw and content_len_raw.isdigit():
-            max_bytes = 38 * 1024 * 1024 if path == "/api/upload" else 2 * 1024 * 1024
+            if path == "/api/upload":
+                max_bytes = 38 * 1024 * 1024
+            elif path in ("/api/chat", "/api/chat/stream", "/api/guest/chat"):
+                max_bytes = 6 * 1024 * 1024
+            else:
+                max_bytes = 2 * 1024 * 1024
             if int(content_len_raw) > max_bytes:
                 resp = JSONResponse(status_code=413, content={"detail": "Request payload exceeds maximum allowed size."})
                 apply_security_headers(resp.headers, path, is_https)
@@ -1282,6 +1288,7 @@ class UploadRequest(BaseModel):
     mime_type: Optional[str] = None
     data_base64: str
     user_id: Optional[int] = None
+    video_frames: Optional[List[str]] = None
 
 class ChatRequest(BaseModel):
     user_id: int
@@ -1296,6 +1303,7 @@ class ChatRequest(BaseModel):
     file_name: Optional[str] = None
     file_size: Optional[int] = None
     file_text: Optional[str] = None
+    media_data_urls: Optional[List[str]] = None
     model_provider: Optional[str] = "auto"
     custom_model_id: Optional[str] = None
     custom_api_key: Optional[str] = None
@@ -1439,11 +1447,165 @@ DANGEROUS_EXTENSIONS = {
 
 # Permitted safe extensions
 ALLOWED_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".gif", ".webp",
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
     ".pdf", ".txt", ".csv", ".docx", ".xlsx", ".pptx",
-    ".py", ".c", ".cpp", ".java", ".js", ".ts", ".json", ".md",
-    ".mp4", ".webm"
+    ".py", ".c", ".cpp", ".cc", ".h", ".hpp", ".java", ".js", ".jsx",
+    ".ts", ".tsx", ".html", ".css", ".json", ".md", ".sql", ".xml", ".yaml", ".yml", ".log",
+    ".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv",
 }
+
+_MEDIA_CACHE_LOCK = threading.Lock()
+_MEDIA_CACHE: Dict[str, Dict[str, Any]] = {}
+_MEDIA_CACHE_MAX = 24
+
+
+def _cache_uploaded_media(file_url: str, analyzed: Dict[str, Any]) -> None:
+    if not file_url:
+        return
+    with _MEDIA_CACHE_LOCK:
+        _MEDIA_CACHE[file_url] = {
+            "attachment_type": analyzed.get("attachment_type", "file"),
+            "extracted_text": analyzed.get("extracted_text", ""),
+            "meta": dict(analyzed.get("meta") or {}),
+            "media_items": list(analyzed.get("media_items") or []),
+        }
+        while len(_MEDIA_CACHE) > _MEDIA_CACHE_MAX:
+            oldest_key = next(iter(_MEDIA_CACHE))
+            _MEDIA_CACHE.pop(oldest_key, None)
+
+
+def _load_uploaded_bytes(attachment_url: str) -> Optional[bytes]:
+    clean = unquote((attachment_url or "").strip())
+    if not clean:
+        return None
+    if clean.startswith(("/uploads/", "/api/uploads/")):
+        fname = os.path.basename(clean.split("?", 1)[0])
+        fpath = UPLOAD_DIR / fname
+        if fpath.exists() and fpath.is_file():
+            try:
+                return fpath.read_bytes()
+            except Exception:
+                return None
+    if S3_BUCKET and AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY and clean.startswith("https://"):
+        try:
+            key = os.path.basename(clean.split("?", 1)[0])
+            kwargs = {
+                "service_name": "s3",
+                "aws_access_key_id": AWS_ACCESS_KEY_ID,
+                "aws_secret_access_key": AWS_SECRET_ACCESS_KEY,
+                "region_name": AWS_REGION,
+            }
+            if S3_ENDPOINT_URL:
+                kwargs["endpoint_url"] = S3_ENDPOINT_URL
+            s3_client = boto3.client(**kwargs)
+            obj = s3_client.get_object(Bucket=S3_BUCKET, Key=key)
+            return obj["Body"].read()
+        except Exception:
+            pass
+    return None
+
+
+def _build_client_media_items(media_data_urls: Optional[List[str]]) -> List[Dict[str, str]]:
+    items: List[Dict[str, str]] = []
+    for raw_url in (media_data_urls or [])[:5]:
+        if not isinstance(raw_url, str):
+            continue
+        val = raw_url.strip()
+        if not (val.startswith("data:") and ";base64," in val and len(val) <= 10_000_000):
+            continue
+        mime = val.split(";", 1)[0].split(":", 1)[1].lower()
+        if mime.startswith("image/"):
+            items.append({"kind": "image", "mime_type": mime, "data_url": val})
+        elif mime.startswith("video/"):
+            items.append({"kind": "video", "mime_type": mime, "data_url": val})
+        elif mime == "application/pdf":
+            items.append({"kind": "pdf", "mime_type": mime, "data_url": val})
+    return items
+
+
+def _resolve_chat_attachment_context(
+    *,
+    attachment_url: Optional[str],
+    attachment_type: Optional[str],
+    file_name: Optional[str],
+    file_text: Optional[str],
+    media_data_urls: Optional[List[str]],
+    base_prompt: str,
+    pii_masking: bool = True,
+) -> tuple[str, List[Dict[str, str]]]:
+    """Attach extracted document text, container metadata, and multimodal media parts."""
+    if not (attachment_url or file_text or media_data_urls):
+        return base_prompt, []
+
+    cached: Optional[Dict[str, Any]] = None
+    if attachment_url:
+        with _MEDIA_CACHE_LOCK:
+            cached = _MEDIA_CACHE.get(attachment_url)
+
+    if cached is None and attachment_url:
+        raw_bytes = _load_uploaded_bytes(attachment_url)
+        if raw_bytes:
+            analyzed = media_analyzer.process_uploaded_media(
+                raw_bytes,
+                file_name=file_name or os.path.basename(attachment_url),
+                file_type=attachment_type or "file",
+                client_frames=media_data_urls,
+            )
+            _cache_uploaded_media(attachment_url, analyzed)
+            cached = analyzed
+
+    eff_type = (
+        (cached.get("attachment_type") if cached else None)
+        or (attachment_type or "file").lower()
+    )
+    resolved_text = (file_text or (cached.get("extracted_text") if cached else "") or "").strip()
+    meta = (cached.get("meta") if cached else {}) or {}
+
+    resolved_media: List[Dict[str, str]] = list((cached.get("media_items") if cached else []) or [])
+    if not resolved_media:
+        resolved_media = _build_client_media_items(media_data_urls)
+
+    att_info = f"\n\n[USER ATTACHED {eff_type.upper()}: '{file_name or 'attachment'}']"
+    if meta:
+        meta_bits = []
+        if meta.get("pages"):
+            meta_bits.append(f"{meta['pages']} pages")
+        if meta.get("sheets"):
+            meta_bits.append(f"{meta['sheets']} sheets")
+        if meta.get("slides"):
+            meta_bits.append(f"{meta['slides']} slides")
+        if meta.get("width") and meta.get("height"):
+            meta_bits.append(f"{meta['width']}x{meta['height']}px")
+        if meta.get("duration_sec"):
+            meta_bits.append(f"{meta['duration_sec']}s duration")
+        if meta_bits:
+            att_info += f"\nDetected Metadata: {', '.join(meta_bits)}"
+
+    if resolved_text:
+        clipped = resolved_text[:14000]
+        preview = redact_pii(clipped) if pii_masking else clipped
+        att_info += f"\nExtracted File Content:\n```\n{preview}\n```"
+    elif eff_type == "image":
+        if resolved_media:
+            att_info += "\n(Visual image payload attached directly. Examine visible labels, equations, components, dimensions, diagrams, or text accurately.)"
+        else:
+            att_info += "\n(Image payload could not be decoded cleanly; let the user know if visual content is unreadable.)"
+    elif eff_type == "video":
+        if resolved_media:
+            frame_cnt = sum(1 for m in resolved_media if m.get("kind") == "image")
+            has_vid = any(m.get("kind") == "video" for m in resolved_media)
+            att_info += (
+                f"\n(Visual video input attached: {frame_cnt} sampled keyframe(s)"
+                f"{' + native video stream' if has_vid else ''}. Analyze the scene progression, components, text overlays, and engineering behavior shown.)"
+            )
+        else:
+            att_info += "\n(Video uploaded without extractable frames/stream preview; inform the user cleanly to share a shorter MP4/WebM clip under 8MB or key screenshots.)"
+    elif resolved_media:
+        att_info += "\n(Scanned PDF page images / binary pages are attached for direct visual reading.)"
+    else:
+        att_info += "\n(Could not extract readable text from this binary file; inform the user cleanly.)"
+
+    return f"{base_prompt.strip()}\n{att_info}".strip(), resolved_media
 
 @app.post("/api/upload")
 def upload_file(req: UploadRequest, authorization: Optional[str] = Header(None)):
@@ -1481,6 +1643,9 @@ def upload_file(req: UploadRequest, authorization: Optional[str] = Header(None))
         elif file_ext == ".gif":
             if not (file_bytes.startswith(b"GIF87a") or file_bytes.startswith(b"GIF89a")):
                 raise HTTPException(status_code=400, detail="File content does not match a valid GIF image.")
+        elif file_ext == ".webp":
+            if not (file_bytes.startswith(b"RIFF") and b"WEBP" in file_bytes[:16]):
+                raise HTTPException(status_code=400, detail="File content does not match a valid WebP image.")
         elif file_ext == ".pdf":
             if not file_bytes.startswith(b"%PDF"):
                 raise HTTPException(status_code=400, detail="File content does not match a valid PDF document.")
@@ -1500,14 +1665,33 @@ def upload_file(req: UploadRequest, authorization: Optional[str] = Header(None))
             with open(file_path, "wb") as f:
                 f.write(file_bytes)
             file_url = f"/uploads/{unique_name}"
-            
+
+        analyzed = media_analyzer.process_uploaded_media(
+            file_bytes,
+            file_name=safe_name,
+            file_type=req.file_type,
+            mime_type=req.mime_type,
+            client_frames=req.video_frames,
+        )
+        _cache_uploaded_media(file_url, analyzed)
+        compact_client_media = [
+            m["data_url"]
+            for m in analyzed.get("media_items", [])
+            if m.get("kind") == "image" and m.get("data_url")
+        ][:4]
+
         return {
             "status": "success",
             "file_url": file_url,
+            "attachment_url": file_url,
             "file_name": safe_name,
-            "file_type": req.file_type,
+            "file_type": analyzed["attachment_type"],
+            "attachment_type": analyzed["attachment_type"],
             "file_size": len(file_bytes),
-            "storage": "s3" if s3_url else "local_ephemeral"
+            "storage": "s3" if s3_url else "local_ephemeral",
+            "extracted_text": analyzed["extracted_text"],
+            "extracted_meta": analyzed["meta"],
+            "media_data_urls": compact_client_media,
         }
     except HTTPException:
         raise
@@ -2115,6 +2299,7 @@ def iter_ai_response(
     custom_api_key: Optional[str] = None,
     custom_provider: Optional[str] = None,
     stream: bool = True,
+    media_attachments: Optional[List[Dict[str, Any]]] = None,
 ):
     return _router_iter_ai_response(
         system_instruction=system_instruction,
@@ -2126,6 +2311,7 @@ def iter_ai_response(
         custom_provider=custom_provider,
         stream=stream,
         runtime_config=globals().get("BOT_RUNTIME_CONFIG", {}),
+        media_attachments=media_attachments,
     )
 
 
@@ -2139,6 +2325,7 @@ def generate_ai_response(
     custom_provider: Optional[str] = None,
     return_model: bool = False,
     return_metrics: bool = False,
+    media_attachments: Optional[List[Dict[str, Any]]] = None,
 ):
     return _router_generate_ai_response(
         system_instruction=system_instruction,
@@ -2151,6 +2338,7 @@ def generate_ai_response(
         return_model=return_model,
         return_metrics=return_metrics,
         runtime_config=globals().get("BOT_RUNTIME_CONFIG", {}),
+        media_attachments=media_attachments,
     )
 
 TRIVIAL_FRONTEND_PROMPT_PREFIX = "you are an expert "
@@ -2455,19 +2643,16 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
             f"Cross-branch query routed to {branch_mismatch.get('target_discipline')}",
         )
 
-    # Augment prompt with attachment preview
-    augmented_prompt = processed_message
-    if request.attachment_url:
-        att_type = (request.attachment_type or "file").upper()
-        att_info = f"\n\n[USER ATTACHED {att_type}: '{request.file_name or 'file'}']"
-        if request.file_text:
-            file_preview = redact_pii(request.file_text[:3500]) if runtime_cfg.get("pii_masking", True) else request.file_text[:3500]
-            att_info += f"\nFile content preview:\n```\n{file_preview}\n```"
-        elif request.attachment_type == "image":
-            att_info += "\n(The user has shared an engineering image / diagram for analysis.)"
-        elif request.attachment_type == "video":
-            att_info += "\n(The user has shared an engineering video file for discussion.)"
-        augmented_prompt = f"{augmented_prompt.strip()}\n{att_info}".strip()
+    # Augment prompt with extracted document text and multimodal visual/video payloads
+    augmented_prompt, resolved_media_items = _resolve_chat_attachment_context(
+        attachment_url=request.attachment_url,
+        attachment_type=request.attachment_type,
+        file_name=request.file_name,
+        file_text=request.file_text,
+        media_data_urls=request.media_data_urls,
+        base_prompt=processed_message,
+        pii_masking=bool(runtime_cfg.get("pii_masking", True)),
+    )
 
     raw_msg = processed_message.strip()
     is_image_intent = bool(re.search(
@@ -2537,6 +2722,7 @@ def _prepare_chat_turn(request: ChatRequest, db: Session) -> Dict[str, Any]:
         "ai_attachment_type": ai_attachment_type,
         "ai_file_name": ai_file_name,
         "ai_file_size": ai_file_size,
+        "media_attachments": resolved_media_items,
     }
 
 
@@ -2558,6 +2744,7 @@ def chat(request: ChatRequest, authorization: Optional[str] = Header(None), db: 
                 custom_api_key=request.custom_api_key,
                 custom_provider=request.custom_provider,
                 return_metrics=True,
+                media_attachments=ctx.get("media_attachments"),
             )
         except Exception as ai_err:
             record_ai_usage(
@@ -2687,6 +2874,7 @@ def chat_stream(request: ChatRequest, authorization: Optional[str] = Header(None
                 custom_api_key=request.custom_api_key,
                 custom_provider=request.custom_provider,
                 stream=True,
+                media_attachments=ctx.get("media_attachments"),
             ):
                 if ev[0] == "delta":
                     visible = stripper.feed(ev[1])

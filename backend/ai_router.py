@@ -158,6 +158,81 @@ def _build_normalized_chat_messages(system_instruction: str, history_messages: l
     return msgs
 
 
+def _extract_text_from_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return str(content or "")
+
+
+_VIDEO_NATIVE_MODELS = {
+    "nvidia/nemotron-3.5-super-vl:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+}
+
+
+def _build_openai_multimodal_messages(
+    base_messages: List[Dict[str, Any]],
+    media_attachments: Optional[List[Dict[str, Any]]],
+    *,
+    provider: str,
+    model_name: str,
+) -> List[Dict[str, Any]]:
+    if not media_attachments or not base_messages:
+        return base_messages
+
+    m_low = (model_name or "").lower()
+    image_items = [m for m in media_attachments if m.get("kind") == "image" and m.get("data_url")]
+    video_items = [m for m in media_attachments if m.get("kind") == "video" and m.get("data_url")]
+
+    max_images = 3 if provider == "groq" else 4
+    parts: List[Dict[str, Any]] = []
+    last_content = _extract_text_from_content(base_messages[-1].get("content", ""))
+    parts.append({"type": "text", "text": last_content})
+
+    for img in image_items[:max_images]:
+        parts.append({"type": "image_url", "image_url": {"url": img["data_url"]}})
+
+    if video_items and not image_items and (m_low in _VIDEO_NATIVE_MODELS or "vl" in m_low or "omni" in m_low or "gemma-4" in m_low):
+        if provider != "groq":
+            parts.append({"type": "video_url", "video_url": {"url": video_items[0]["data_url"]}})
+
+    if len(parts) == 1:
+        return base_messages
+
+    cloned = [dict(m) for m in base_messages]
+    cloned[-1] = {"role": cloned[-1]["role"], "content": parts}
+    return cloned
+
+
+def _iter_media_inline_parts(media_attachments: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    inline_parts: List[Dict[str, Any]] = []
+    for item in (media_attachments or [])[:5]:
+        data_url = item.get("data_url") or ""
+        mime_type = item.get("mime_type") or ""
+        if ";base64," not in data_url:
+            continue
+        hdr, b64_data = data_url.split(";base64,", 1)
+        if not mime_type and hdr.startswith("data:"):
+            mime_type = hdr[5:]
+        if mime_type and b64_data:
+            inline_parts.append({"inlineData": {"mimeType": mime_type, "data": b64_data}})
+    return inline_parts
+
+
 def _is_google_api_key(key: Optional[str]) -> bool:
     clean = (key or "").strip()
     return clean.startswith(("AIza", "AQ."))
@@ -292,6 +367,7 @@ def iter_ai_response(
     custom_provider: Optional[str] = None,
     stream: bool = True,
     runtime_config: Optional[Dict[str, Any]] = None,
+    media_attachments: Optional[List[Dict[str, Any]]] = None,
 ):
     """
     Unified AI router yielding real-time token deltas:
@@ -321,7 +397,7 @@ def iter_ai_response(
         p_tok = int((usage or {}).get("prompt_tokens") or (usage or {}).get("input_tokens") or 0)
         c_tok = int((usage or {}).get("completion_tokens") or (usage or {}).get("output_tokens") or 0)
         if p_tok <= 0:
-            p_tok = estimate_tokens(" ".join(str(m.get("content", "")) for m in msgs))
+            p_tok = estimate_tokens(" ".join(_extract_text_from_content(m.get("content", "")) for m in msgs))
         if c_tok <= 0:
             c_tok = estimate_tokens(output_text)
         last_meta.update({
@@ -447,9 +523,15 @@ def iter_ai_response(
             for model_idx, model_name in enumerate(unique_models):
                 emitted_any = False
                 try:
+                    effective_msgs = _build_openai_multimodal_messages(
+                        messages_payload,
+                        media_attachments,
+                        provider=norm_provider,
+                        model_name=model_name,
+                    )
                     payload = {
                         "model": model_name,
-                        "messages": messages_payload,
+                        "messages": effective_msgs,
                         "temperature": runtime_temp,
                         "top_p": runtime_top_p,
                         "max_tokens": runtime_max_tokens,
@@ -591,6 +673,10 @@ def iter_ai_response(
                 if is_gemma and sys_text and not sys_injected:
                     contents.insert(0, {"role": "user", "parts": [{"text": f"[System Instructions]\n{sys_text}"}]})
 
+                inline_parts = _iter_media_inline_parts(media_attachments)
+                if inline_parts and contents:
+                    contents[-1]["parts"].extend(inline_parts)
+
                 payload: Dict[str, Any] = {
                     "contents": contents,
                     "generationConfig": {
@@ -605,7 +691,7 @@ def iter_ai_response(
                 google_base_url = (os.getenv("GEMINI_API_BASE_URL") or "").strip().rstrip("/") or "https://generativelanguage.googleapis.com"
                 action = "streamGenerateContent?alt=sse" if stream else "generateContent"
                 url = f"{google_base_url}/v1beta/models/{model_name}:{action}"
-                req_timeout = (6, 10) if stream else (6, 12)
+                req_timeout = (10, 45) if inline_parts else ((6, 10) if stream else (6, 12))
                 try:
                     t_start = time.perf_counter()
                     res = requests.post(url, headers=headers, json=payload, timeout=req_timeout, stream=stream)
@@ -935,20 +1021,13 @@ def iter_ai_response(
             yield ("done", user_notice, f"Notice ({target_model})", dict(last_meta))
             return
 
+    media_list = [m for m in (media_attachments or []) if isinstance(m, dict) and m.get("data_url")]
+    has_media = bool(media_list)
+    has_image_frames = any(m.get("kind") == "image" for m in media_list)
+    has_native_video_or_pdf = any(m.get("kind") in ("video", "pdf") for m in media_list)
+
     attempts = []
-    if pref in ("groq", "groq-120b"):
-        attempts = [
-            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "meta/muse-ember-1.1:free", custom_api_key),
-        ]
-    elif pref in ("qwen", "qwen-27b", "qwen-3.8", "reasoning"):
-        attempts = [
-            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
-        ]
-    elif pref in ("gemma", "gemma-edge", "edge-gemma", "gemma-3", "gemma-4", "gemini"):
+    if pref in ("gemma", "gemma-edge", "edge-gemma", "gemma-3", "gemma-4", "gemini"):
         gemma_env_model = os.getenv("GEMMA_MODEL", "").strip()
         google_gemma_models = ([gemma_env_model] if (gemma_env_model and "/" not in gemma_env_model) else []) + [
             "gemma-4-31b-it",
@@ -1051,6 +1130,37 @@ def iter_ai_response(
         yield ("delta", gemma_notice)
         yield ("done", gemma_notice, "Notice (Google Gemma 4 Edge Core)", dict(last_meta))
         return
+    elif has_media:
+        # Multimodal route: ensure visual images, videos, and scanned PDFs reach VL-capable models
+        or_vl_models = [
+            "nvidia/nemotron-3.5-super-vl:free",
+            "google/gemma-4-31b-it:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "openrouter/free",
+        ]
+        prefer_openrouter_first = pref in ("openrouter", "nemotron", "nemotron-vl", "nemotron-ultra", "nemotron-omni", "omni", "ultra", "cohere-code", "code", "muse", "muse-ember")
+        if has_image_frames and not prefer_openrouter_first and os.getenv("GROQ_API_KEY", "").strip():
+            attempts.append(lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key, only_target_models=True))
+        if has_native_video_or_pdf and (os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()):
+            attempts.append(lambda: _iter_google_native(["gemini-3.8-flash", "gemma-4-31b-it", "gemini-4-hydrogen"]))
+        attempts.append(lambda: _iter_openai_compatible("openrouter", or_vl_models[0], custom_api_key, extra_models=or_vl_models[1:], only_target_models=True))
+        if has_image_frames and prefer_openrouter_first and os.getenv("GROQ_API_KEY", "").strip():
+            attempts.append(lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key, only_target_models=True))
+        if not has_native_video_or_pdf and (os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("GOOGLE_API_KEY", "").strip()):
+            attempts.append(lambda: _iter_google_native(["gemma-4-31b-it", "gemini-3.8-flash"]))
+    elif pref in ("groq", "groq-120b"):
+        attempts = [
+            lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "meta/muse-ember-1.1:free", custom_api_key),
+        ]
+    elif pref in ("qwen", "qwen-27b", "qwen-3.8", "reasoning"):
+        attempts = [
+            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+        ]
     elif pref in ("nemotron-omni", "nemotron-30b", "omni"):
         attempts = [
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
@@ -1147,6 +1257,7 @@ def generate_ai_response(
     return_model: bool = False,
     return_metrics: bool = False,
     runtime_config: Optional[Dict[str, Any]] = None,
+    media_attachments: Optional[List[Dict[str, Any]]] = None,
 ):
     out_text = ""
     out_label = "auto"
@@ -1161,6 +1272,7 @@ def generate_ai_response(
         custom_provider=custom_provider,
         stream=False,
         runtime_config=runtime_config,
+        media_attachments=media_attachments,
     ):
         if ev[0] == "done":
             out_text, out_label, out_meta = ev[1], ev[2], ev[3]

@@ -790,26 +790,87 @@ export default function App() {
     );
   };
 
+  const extractWebVideoKeyframes = async (file, maxFrames = 3) => {
+    if (!file || typeof document === 'undefined' || typeof URL === 'undefined') return [];
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.src = objUrl;
+      await new Promise((resolve, reject) => {
+        const tmr = setTimeout(() => reject(new Error('timeout')), 4000);
+        video.onloadedmetadata = () => { clearTimeout(tmr); resolve(); };
+        video.onerror = () => { clearTimeout(tmr); reject(new Error('video error')); };
+      });
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1.0;
+      const frames = [];
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 768 / Math.max(video.videoWidth || 640, video.videoHeight || 480, 1));
+      canvas.width = Math.max(160, Math.round((video.videoWidth || 640) * scale));
+      canvas.height = Math.max(120, Math.round((video.videoHeight || 480) * scale));
+      const ctx = canvas.getContext('2d');
+      for (const frac of [0.12, 0.5, 0.85].slice(0, maxFrames)) {
+        const targetT = Math.min(Math.max(0.05, duration * frac), Math.max(0.05, duration - 0.05));
+        await new Promise((resolve) => {
+          const tmr = setTimeout(resolve, 1500);
+          video.onseeked = () => { clearTimeout(tmr); resolve(); };
+          try { video.currentTime = targetT; } catch { clearTimeout(tmr); resolve(); }
+        });
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          frames.push(canvas.toDataURL('image/jpeg', 0.78));
+        }
+      }
+      return frames;
+    } catch {
+      return [];
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  };
+
   const handlePickFileWeb = () => {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = 'image/*,.pdf,.txt,.csv,.py,.js,.c,.cpp';
+      input.accept = 'image/*,video/*,.pdf,.docx,.xlsx,.pptx,.txt,.csv,.py,.js,.c,.cpp,.java,.json,.md';
       input.onchange = (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (file.size > 25 * 1024 * 1024) {
+          Alert.alert('File Too Large', 'Maximum upload size is 25MB.');
+          return;
+        }
+        const lowName = (file.name || '').toLowerCase();
         let detectedType = 'file';
-        if (file.type.startsWith('image/')) detectedType = 'image';
-        else if (file.type.startsWith('video/')) detectedType = 'video';
+        if (file.type.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].some((ext) => lowName.endsWith(ext))) detectedType = 'image';
+        else if (file.type.startsWith('video/') || ['.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv'].some((ext) => lowName.endsWith(ext))) detectedType = 'video';
+
+        const isText = file.type.startsWith('text/') ||
+          ['.txt', '.py', '.c', '.cpp', '.h', '.java', '.js', '.ts', '.json', '.csv', '.md', '.sql'].some((ext) => lowName.endsWith(ext));
 
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
+          const base64Data = reader.result;
+          const videoFrames = detectedType === 'video' ? await extractWebVideoKeyframes(file, 3) : null;
+          let textContent = '';
+          if (isText) {
+            try {
+              textContent = (await file.text()).slice(0, 16000);
+            } catch {
+              textContent = '';
+            }
+          }
           setSelectedAttachment({
             name: file.name,
             type: detectedType,
             mimeType: file.type || 'application/octet-stream',
             size: file.size,
-            dataBase64: reader.result,
+            dataBase64: base64Data,
+            textContent,
+            videoFrames,
           });
           setToolsModalVisible(false);
         };
@@ -849,6 +910,8 @@ export default function App() {
     let fileName = null;
     let fileType = null;
     let fileSize = null;
+    let fileText = null;
+    let mediaDataUrls = null;
 
     if (selectedAttachment?.dataBase64) {
       setIsUploading(true);
@@ -862,12 +925,17 @@ export default function App() {
             mime_type: selectedAttachment.mimeType,
             data_base64: selectedAttachment.dataBase64,
             user_id: user?.id,
+            video_frames: selectedAttachment.videoFrames || undefined,
           }),
         }, 30000);
-        fileUrl = upData.attachment_url;
+        fileUrl = upData.file_url || upData.attachment_url;
         fileName = upData.file_name;
-        fileType = upData.attachment_type;
+        fileType = upData.file_type || upData.attachment_type;
         fileSize = upData.file_size;
+        fileText = upData.extracted_text || selectedAttachment.textContent || null;
+        mediaDataUrls = (upData.media_data_urls && upData.media_data_urls.length > 0)
+          ? upData.media_data_urls
+          : (selectedAttachment.videoFrames || null);
       } catch (err) {
         Alert.alert('Upload Failed', err.message || 'Could not upload file.');
         setIsUploading(false);
@@ -918,6 +986,8 @@ export default function App() {
       attachment_type: fileType,
       file_name: fileName,
       file_size: fileSize,
+      file_text: fileText,
+      media_data_urls: mediaDataUrls,
     };
 
     let targetText = '';

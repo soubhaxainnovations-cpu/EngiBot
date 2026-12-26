@@ -1978,26 +1978,74 @@ function App() {
     }
   };
 
+  const extractVideoKeyframes = async (file, maxFrames = 3) => {
+    if (!file || typeof document === 'undefined' || typeof URL === 'undefined') return [];
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.src = objUrl;
+
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout')), 4000);
+        video.onloadedmetadata = () => { clearTimeout(timer); resolve(); };
+        video.onerror = () => { clearTimeout(timer); reject(new Error('video error')); };
+      });
+
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1.0;
+      const fractions = [0.12, 0.5, 0.85].slice(0, maxFrames);
+      const frames = [];
+      const canvas = document.createElement('canvas');
+      const maxDim = 800;
+      const scale = Math.min(1, maxDim / Math.max(video.videoWidth || 640, video.videoHeight || 480, 1));
+      canvas.width = Math.max(160, Math.round((video.videoWidth || 640) * scale));
+      canvas.height = Math.max(120, Math.round((video.videoHeight || 480) * scale));
+      const ctx = canvas.getContext('2d');
+
+      for (const frac of fractions) {
+        const targetT = Math.min(Math.max(0.05, duration * frac), Math.max(0.05, duration - 0.05));
+        await new Promise((resolve) => {
+          const tmr = setTimeout(resolve, 1500);
+          video.onseeked = () => { clearTimeout(tmr); resolve(); };
+          try { video.currentTime = targetT; } catch { clearTimeout(tmr); resolve(); }
+        });
+        if (ctx) {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          frames.push(canvas.toDataURL('image/jpeg', 0.78));
+        }
+      }
+      return frames;
+    } catch {
+      return [];
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  };
+
   const processSelectedFile = (file) => {
-    if (file.size > 50 * 1024 * 1024) {
-      alert("File size exceeds 50MB limit.");
+    if (file.size > 25 * 1024 * 1024) {
+      alert("File size exceeds 25MB limit.");
       return;
     }
 
+    const lowName = (file.name || '').toLowerCase();
     let detectedType = 'file';
-    if (file.type.startsWith('image/')) {
+    if (file.type.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].some(e => lowName.endsWith(e))) {
       detectedType = 'image';
-    } else if (file.type.startsWith('video/')) {
+    } else if (file.type.startsWith('video/') || ['.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv'].some(e => lowName.endsWith(e))) {
       detectedType = 'video';
     }
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       const base64Data = reader.result;
+      const videoFrames = detectedType === 'video' ? await extractVideoKeyframes(file, 3) : null;
 
       const isText = file.type.startsWith('text/') ||
-        ['.txt', '.py', '.c', '.cpp', '.h', '.java', '.js', '.jsx', '.ts', '.tsx', '.html', '.css', '.md', '.json', '.csv', '.sql']
-          .some(ext => file.name.toLowerCase().endsWith(ext));
+        ['.txt', '.py', '.c', '.cpp', '.cc', '.h', '.hpp', '.java', '.js', '.jsx', '.ts', '.tsx', '.html', '.css', '.md', '.json', '.csv', '.sql', '.xml', '.yaml', '.yml', '.log']
+          .some(ext => lowName.endsWith(ext));
 
       if (isText) {
         const textReader = new FileReader();
@@ -2010,7 +2058,8 @@ function App() {
             mimeType: file.type || 'text/plain',
             previewUrl: detectedType === 'image' || detectedType === 'video' ? base64Data : null,
             dataBase64: base64Data,
-            textContent: textReader.result?.slice(0, 4000) || ''
+            textContent: textReader.result?.slice(0, 16000) || '',
+            videoFrames
           });
         };
         textReader.readAsText(file);
@@ -2023,7 +2072,8 @@ function App() {
           mimeType: file.type || 'application/octet-stream',
           previewUrl: detectedType === 'image' || detectedType === 'video' ? base64Data : null,
           dataBase64: base64Data,
-          textContent: ''
+          textContent: '',
+          videoFrames
         });
       }
     };
@@ -2821,19 +2871,21 @@ function App() {
     let fileType = null
     let fileSize = null
     let fileText = null
+    let mediaDataUrls = null
 
     if (selectedFile && !overridePrompt) {
       setIsUploading(true)
       try {
         const uploadRes = await fetch(`${API_BASE}/api/upload`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify({
             file_name: selectedFile.name,
             file_type: selectedFile.type,
             mime_type: selectedFile.mimeType,
             data_base64: selectedFile.dataBase64,
-            user_id: user.id
+            user_id: user.id,
+            video_frames: selectedFile.videoFrames || undefined
           })
         })
         if (!uploadRes.ok) {
@@ -2841,11 +2893,14 @@ function App() {
           throw new Error(errData.detail || 'Failed to upload file')
         }
         const uploadData = await uploadRes.json()
-        fileUrl = uploadData.file_url
+        fileUrl = uploadData.file_url || uploadData.attachment_url
         fileName = uploadData.file_name
-        fileType = uploadData.file_type
+        fileType = uploadData.file_type || uploadData.attachment_type
         fileSize = uploadData.file_size
-        fileText = selectedFile.textContent || null
+        fileText = uploadData.extracted_text || selectedFile.textContent || null
+        mediaDataUrls = (uploadData.media_data_urls && uploadData.media_data_urls.length > 0)
+          ? uploadData.media_data_urls
+          : (selectedFile.videoFrames || null)
       } catch (uploadErr) {
         console.error("Upload error:", uploadErr)
         setIsUploading(false)
@@ -2901,6 +2956,7 @@ function App() {
       file_name: fileName,
       file_size: fileSize,
       file_text: fileText,
+      media_data_urls: mediaDataUrls,
       model_provider: effectiveModel,
     }
 
@@ -7126,7 +7182,7 @@ function App() {
                   type="button"
                   className="toolbar-action-btn toolbar-pill-btn"
                   onClick={() => {
-                    setFileAcceptType('.pdf,.doc,.docx,.txt,.csv,.json,.py,.java,.c,.cpp,.h,.zip,.md');
+                    setFileAcceptType('.pdf,.docx,.xlsx,.pptx,.txt,.csv,.json,.py,.java,.c,.cpp,.h,.hpp,.sql,.js,.ts,.md');
                     setTimeout(() => fileInputRef.current?.click(), 50);
                   }}
                   title="Upload Document / Code (.pdf, .txt, .py)"
