@@ -8,7 +8,7 @@ import {
   BookOpen, Briefcase, Calculator, GraduationCap, FileCheck, Award,
   Shield, BarChart3, Users, Search, Power, Clock, TrendingUp, Lock,
   SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle, Square,
-  Smartphone, ExternalLink
+  Smartphone, ExternalLink, Menu
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
@@ -249,6 +249,7 @@ function App() {
 
   // Web <-> Mobile Interlinking & Cross-Device QR Handoff State
   const [showMobileModal, setShowMobileModal] = useState(false)
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
 
   // User Account & Data Management State
   const [showAccountModal, setShowAccountModal] = useState(false)
@@ -1408,6 +1409,7 @@ function App() {
   // Select and load a conversation session
   const handleSelectConversation = async (conv) => {
     if (!conv) return;
+    setIsMobileSidebarOpen(false);
     clearStreamTimers();
     activeStreamKeyRef.current = null;
     setCurrentConversationId(conv.id);
@@ -1801,6 +1803,7 @@ function App() {
 
   // Start a fresh chat
   const handleNewChat = (discipline = activeDiscipline) => {
+    setIsMobileSidebarOpen(false);
     clearStreamTimers();
     activeStreamKeyRef.current = null;
     setIsLoading(false);
@@ -2698,6 +2701,7 @@ function App() {
       save_calc_logs: user.save_calc_logs !== false,
     });
     setShowAccountModal(true);
+    setIsMobileSidebarOpen(false);
     fetchAccountDataSummary(user);
   };
 
@@ -2838,6 +2842,7 @@ function App() {
     activeStreamKeyRef.current = null
     setIsLoading(false)
     setShowAccountModal(false)
+    setIsMobileSidebarOpen(false)
     setAccountSummary(null)
     setUser(null)
     localStorage.removeItem('chat_user')
@@ -6574,13 +6579,30 @@ function App() {
   // Logged In Chat Workspace
   return (
     <div className="app-container" style={getBackgroundStyle(activeDiscipline.bgUrl)}>
+      {isMobileSidebarOpen && (
+        <div
+          className="sidebar-mobile-backdrop"
+          onClick={() => setIsMobileSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Sidebar */}
-      <aside className="sidebar">
+      <aside className={`sidebar ${isMobileSidebarOpen ? 'mobile-open' : ''}`}>
         <div className="brand">
           <div className="brand-icon">
             <img src="/logo.png" alt="EngiBot Logo" style={{ width: 'auto', height: '100%', objectFit: 'contain' }} />
           </div>
           <h1>EngiBot</h1>
+          <button
+            type="button"
+            className="sidebar-close-btn"
+            onClick={() => setIsMobileSidebarOpen(false)}
+            aria-label="Close menu"
+            title="Close menu"
+          >
+            <X size={18} />
+          </button>
         </div>
 
         {/* ChatGPT-style New Chat button */}
@@ -6709,6 +6731,7 @@ function App() {
                 type="button"
                 className="account-settings-btn"
                 onClick={() => {
+                  setIsMobileSidebarOpen(false);
                   if (!isAdminAuthenticated) {
                     setAdminLoginStep('email');
                     setAdminEmailInput(user?.email || '');
@@ -6755,34 +6778,54 @@ function App() {
         )}
 
         <header className="chat-header">
-          <div className="header-info">
-            <div className="header-title-row">
-              <h2>
-                {currentConversationId ? (
-                  conversations.find(c => c.id === currentConversationId)?.title || `${activeDiscipline.name} Expert`
-                ) : (
-                  `${activeDiscipline.name} Expert`
-                )}
-              </h2>
-              <div
-                className="header-branch-pill locked"
-                title={`Engineering Branch: ${activeDiscipline.name} (Permanently locked to your account)`}
-              >
-                {(() => {
-                  const Icon = activeDiscipline.icon;
-                  return <Icon size={14} className="branch-pill-icon" />;
-                })()}
-                <span>{activeDiscipline.name}</span>
-                <ShieldCheck size={12} className="branch-pill-lock" title="Branch is permanently locked" />
+          <div className="chat-header-main">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={() => setIsMobileSidebarOpen(true)}
+              aria-label="Open menu and chat history"
+              title="Menu & Chats"
+            >
+              <Menu size={20} />
+            </button>
+            <div className="header-info">
+              <div className="header-title-row">
+                <h2>
+                  {currentConversationId ? (
+                    conversations.find(c => c.id === currentConversationId)?.title || `${activeDiscipline.name} Expert`
+                  ) : (
+                    `${activeDiscipline.name} Expert`
+                  )}
+                </h2>
+                <div
+                  className="header-branch-pill locked"
+                  title={`Engineering Branch: ${activeDiscipline.name} (Permanently locked to your account)`}
+                >
+                  {(() => {
+                    const Icon = activeDiscipline.icon;
+                    return <Icon size={14} className="branch-pill-icon" />;
+                  })()}
+                  <span>{activeDiscipline.name}</span>
+                  <ShieldCheck size={12} className="branch-pill-lock" title="Branch is permanently locked" />
+                </div>
               </div>
+              <p>
+                {currentConversationId ? (
+                  <span>Branch: <strong>{activeDiscipline.name}</strong> • Specialized engineering assistant</span>
+                ) : (
+                  `Specialized ${activeDiscipline.name} problem-solving, standard citations & calculations`
+                )}
+              </p>
             </div>
-            <p>
-              {currentConversationId ? (
-                <span>Branch: <strong>{activeDiscipline.name}</strong> • Specialized engineering assistant</span>
-              ) : (
-                `Specialized ${activeDiscipline.name} problem-solving, standard citations & calculations`
-              )}
-            </p>
+            <button
+              type="button"
+              className="mobile-header-new-btn"
+              onClick={() => handleNewChat()}
+              aria-label="Start new chat"
+              title="New Chat"
+            >
+              <Plus size={18} />
+            </button>
           </div>
           <div className="header-actions">
             {/* Operating Mode Indicator (Permanent) */}

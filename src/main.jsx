@@ -1,34 +1,12 @@
 import { StrictMode, Component, Suspense, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
-import {
-  buildMobileTargetUrl,
-  isMobileRoutePath,
-  parseViewOverrideFromSearch,
-  saveViewPreference,
-  shouldAutoRedirectRootToMobile,
-} from './shared/deviceRouting.js';
+import { isMobileRoutePath } from './shared/deviceRouting.js';
 
 const DesktopApp = lazy(() => import('./App.jsx'));
 const MobileApp = lazy(() => import('./mobile/MobileApp.jsx'));
 
-let renderMobileMode =
+const isExplicitMobileRoute =
   typeof window !== 'undefined' && isMobileRoutePath(window.location.pathname);
-
-if (typeof window !== 'undefined') {
-  const urlOverride = parseViewOverrideFromSearch(window.location.search);
-  if (urlOverride) {
-    saveViewPreference(urlOverride);
-  }
-
-  if (!renderMobileMode && shouldAutoRedirectRootToMobile()) {
-    renderMobileMode = true;
-    try {
-      window.history.replaceState(null, '', buildMobileTargetUrl(window.location.search));
-    } catch {
-      // ignore history errors
-    }
-  }
-}
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -58,9 +36,9 @@ class ErrorBoundary extends Component {
   }
 }
 
-const RootView = renderMobileMode ? MobileApp : DesktopApp;
+const RootView = isExplicitMobileRoute ? MobileApp : DesktopApp;
 
-if (!renderMobileMode) {
+if (!isExplicitMobileRoute) {
   import('./index.css');
 }
 
