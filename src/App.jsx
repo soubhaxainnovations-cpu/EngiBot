@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
+import { switchToMobileSite } from './shared/deviceRouting'
 import './App.css'
 
 const IMAGE_SIZE_PRESETS = {
@@ -5753,7 +5754,15 @@ function App() {
               </div>
 
               <div className="mobile-bridge-actions">
-                <a href={mobileHandoffState.mobileLink} className="mobile-primary-cta">
+                <button
+                  type="button"
+                  className="mobile-primary-cta"
+                  onClick={() => switchToMobileSite()}
+                >
+                  <Smartphone size={15} />
+                  <span>Open Mobile Website</span>
+                </button>
+                <a href={mobileHandoffState.mobileLink} className="mobile-secondary-cta">
                   <Smartphone size={15} />
                   <span>Open in EngiBot App</span>
                 </a>
@@ -6551,15 +6560,24 @@ function App() {
             )}
           </div>
 
-          <div style={{ marginTop: '0.85rem', textAlign: 'center' }}>
+          <div style={{ marginTop: '0.85rem', textAlign: 'center', display: 'flex', justifyContent: 'center', gap: '14px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => switchToMobileSite()}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem' }}
+            >
+              <Smartphone size={14} />
+              <span>Mobile Browser Site (/mobile)</span>
+            </button>
             <button
               type="button"
               className="text-btn"
               onClick={openMobileHandoffModal}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem' }}
             >
-              <Smartphone size={14} />
-              <span>Open Mobile App / Phone Link</span>
+              <QrCode size={14} />
+              <span>Phone Link QR</span>
             </button>
           </div>
         </div>
@@ -6838,6 +6856,17 @@ function App() {
             >
               <FileCheck size={14} />
               <span>Logs</span>
+            </button>
+
+            {/* Mobile Browser View Switcher */}
+            <button
+              type="button"
+              className="header-tool-btn"
+              onClick={() => switchToMobileSite()}
+              title="Open dedicated Mobile Browser Interface (/mobile)"
+            >
+              <Smartphone size={14} />
+              <span>Mobile View</span>
             </button>
           </div>
         </header>

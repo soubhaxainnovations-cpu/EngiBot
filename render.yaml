@@ -89,5 +89,11 @@ services:
         source: /uploads/*
         destination: https://engibot-n8e6.onrender.com/uploads/*
       - type: rewrite
+        source: /mobile
+        destination: /mobile.html
+      - type: rewrite
+        source: /mobile/*
+        destination: /mobile.html
+      - type: rewrite
         source: /*
         destination: /index.html

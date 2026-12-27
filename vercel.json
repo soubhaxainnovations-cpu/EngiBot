@@ -12,6 +12,14 @@
       "destination": "https://engibot-n8e6.onrender.com/uploads/$1"
     },
     {
+      "source": "/mobile",
+      "destination": "/mobile.html"
+    },
+    {
+      "source": "/mobile/(.*)",
+      "destination": "/mobile.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
