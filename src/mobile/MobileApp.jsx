@@ -197,9 +197,12 @@ export default function MobileApp() {
     }
   };
 
-  useEffect(() => () => {
-    clearStreamTimers();
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  useEffect(() => {
+    document.title = 'EngiBot Mobile • AI Engineering Assistant';
+    return () => {
+      clearStreamTimers();
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    };
   }, []);
 
   const applyAuthenticatedSession = (data) => {

@@ -11,7 +11,7 @@ import {
 const DesktopApp = lazy(() => import('./App.jsx'));
 const MobileApp = lazy(() => import('./mobile/MobileApp.jsx'));
 
-const isMobilePath =
+let renderMobileMode =
   typeof window !== 'undefined' && isMobileRoutePath(window.location.pathname);
 
 if (typeof window !== 'undefined') {
@@ -20,8 +20,13 @@ if (typeof window !== 'undefined') {
     saveViewPreference(urlOverride);
   }
 
-  if (!isMobilePath && shouldAutoRedirectRootToMobile()) {
-    window.location.replace(buildMobileTargetUrl(window.location.search));
+  if (!renderMobileMode && shouldAutoRedirectRootToMobile()) {
+    renderMobileMode = true;
+    try {
+      window.history.replaceState(null, '', buildMobileTargetUrl(window.location.search));
+    } catch {
+      // ignore history errors
+    }
   }
 }
 
@@ -53,9 +58,9 @@ class ErrorBoundary extends Component {
   }
 }
 
-const RootView = isMobilePath ? MobileApp : DesktopApp;
+const RootView = renderMobileMode ? MobileApp : DesktopApp;
 
-if (!isMobilePath) {
+if (!renderMobileMode) {
   import('./index.css');
 }
 
