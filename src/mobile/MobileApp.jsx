@@ -65,6 +65,7 @@ import { prepareAttachmentFile } from '../shared/mediaHelpers';
 import {
   collectSpeechTranscript,
   formatTextForSpeech,
+  formatVoiceCaption,
   mergeTranscriptWithBase,
   pickPreferredVoice,
   resolveRecognitionLanguage,
@@ -664,12 +665,14 @@ export default function MobileApp() {
     setIsLoading(true);
     setTimeout(() => scrollToBottom('smooth'), 40);
 
+    const isVoiceTurn = Boolean(options.voiceMode);
     const payload = {
       user_id: user.id,
       conversation_id: currentConversationId,
       message: sentText,
       discipline: activeDiscipline.id,
       system_instruction: typeof options.systemInstruction === 'string' ? options.systemInstruction : '',
+      voice_mode: isVoiceTurn,
       mode: activeMode,
       language: 'en',
       attachment_url: fileUrl,
@@ -694,8 +697,12 @@ export default function MobileApp() {
       if (finalMeta?.conversation_id && !currentConversationId) {
         setCurrentConversationId(finalMeta.conversation_id);
       }
-      const safeContent = (finalContent || '').trim()
-        ? finalContent
+      const hasContent = Boolean((finalContent || '').trim());
+      const cleanedVoiceContent = hasContent && isVoiceTurn
+        ? (formatVoiceCaption(finalContent) || finalContent)
+        : finalContent;
+      const safeContent = hasContent
+        ? cleanedVoiceContent
         : 'Error: No response was received from the AI service. Please tap Retry or switch models.';
       setMessages((prev) =>
         prev.map((m) =>

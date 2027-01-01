@@ -101,6 +101,7 @@ export default function VoiceConversationModal({
   const isUtteranceActiveRef = useRef(false);
   const streamDoneRef = useRef(false);
   const emittedRawIdxRef = useRef(0);
+  const rawDeltaBufferRef = useRef('');
   const speechGenerationRef = useRef(0);
 
   const captionsEndRef = useRef(null);
@@ -295,17 +296,22 @@ export default function VoiceConversationModal({
     ]);
 
     emittedRawIdxRef.current = 0;
+    rawDeltaBufferRef.current = '';
     streamDoneRef.current = false;
 
     const handleDelta = (fullTargetText) => {
       if (!isOpenRef.current) return;
-      setTurns((prev) => prev.map((t) => (t.id === aiTurnId ? { ...t, text: fullTargetText } : t)));
-      const { sentences, nextIndex } = extractReadySentences(fullTargetText, emittedRawIdxRef.current);
-      if (nextIndex > emittedRawIdxRef.current) {
-        emittedRawIdxRef.current = nextIndex;
-      }
-      for (const s of sentences) {
-        enqueueReadableText(s);
+      const incoming = String(fullTargetText || '');
+      setTurns((prev) => prev.map((t) => (t.id === aiTurnId ? { ...t, text: incoming } : t)));
+      if (!rawDeltaBufferRef.current || incoming.length >= rawDeltaBufferRef.current.length) {
+        rawDeltaBufferRef.current = incoming;
+        const { sentences, nextIndex } = extractReadySentences(incoming, emittedRawIdxRef.current);
+        if (nextIndex > emittedRawIdxRef.current) {
+          emittedRawIdxRef.current = nextIndex;
+        }
+        for (const s of sentences) {
+          enqueueReadableText(s);
+        }
       }
     };
 
@@ -314,8 +320,12 @@ export default function VoiceConversationModal({
       const finalStr = String(finalContent || '');
       setTurns((prev) => prev.map((t) => (t.id === aiTurnId ? { ...t, text: finalStr } : t)));
       streamDoneRef.current = true;
-      const tail = finalStr.slice(emittedRawIdxRef.current);
-      emittedRawIdxRef.current = finalStr.length;
+      const speechSource =
+        rawDeltaBufferRef.current && rawDeltaBufferRef.current.length >= emittedRawIdxRef.current
+          ? rawDeltaBufferRef.current
+          : finalStr;
+      const tail = speechSource.slice(emittedRawIdxRef.current);
+      emittedRawIdxRef.current = speechSource.length;
       if (tail.trim()) {
         enqueueReadableText(tail);
       } else {
@@ -342,6 +352,7 @@ export default function VoiceConversationModal({
     };
 
     await onSendVoiceMessage(prompt, {
+      voiceMode: true,
       systemInstruction: VOICE_SYSTEM_CONTEXT,
       onStreamDelta: handleDelta,
       onStreamComplete: handleComplete,

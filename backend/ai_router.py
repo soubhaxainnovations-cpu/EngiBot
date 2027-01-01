@@ -13,6 +13,22 @@ from requests.adapters import HTTPAdapter
 import urllib3
 from urllib3.poolmanager import PoolManager
 
+try:
+    from prompts import (
+        is_voice_mode_instruction,
+        apply_voice_mode_system_prompt,
+        clean_voice_response,
+    )
+except ImportError:
+    def is_voice_mode_instruction(system_instruction: Optional[str]) -> bool:
+        return bool(system_instruction and "[live voice conversation mode]" in system_instruction.lower())
+
+    def apply_voice_mode_system_prompt(system_instruction: Optional[str]) -> str:
+        return (system_instruction or "").strip()
+
+    def clean_voice_response(text: str) -> str:
+        return (text or "").strip()
+
 
 ADMIN_CONFIG_MODELS = [
     {"id": "auto", "name": "Auto Smart-Route (Cascade with Failover)", "speed": "Adaptive", "type": "Recommended"},
@@ -383,6 +399,11 @@ def iter_ai_response(
     runtime_temp = float(runtime_cfg.get("temperature", 0.2))
     runtime_top_p = float(runtime_cfg.get("top_p", 0.9))
     runtime_max_tokens = int(runtime_cfg.get("max_tokens", 3072))
+
+    is_voice_turn = is_voice_mode_instruction(system_instruction)
+    if is_voice_turn:
+        system_instruction = apply_voice_mode_system_prompt(system_instruction)
+        runtime_max_tokens = min(runtime_max_tokens, 1100)
 
     last_meta: Dict[str, Any] = {
         "provider": "unknown",
@@ -1235,7 +1256,8 @@ def iter_ai_response(
                     emitted_in_attempt = True
                     yield ev
                 elif ev[0] == "done":
-                    yield ev
+                    final_out = clean_voice_response(ev[1]) if is_voice_turn else ev[1]
+                    yield ("done", final_out, ev[2], ev[3])
                     return
         except Exception as exc:
             if emitted_in_attempt:

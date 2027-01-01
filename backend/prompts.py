@@ -381,6 +381,210 @@ def clean_chatbot_response(text: str) -> str:
     return cleaned.strip()
 
 
+VOICE_LIVE_MARKER = "[LIVE VOICE CONVERSATION MODE]"
+
+VOICE_MASTER_PROTOCOL = """You are EngiBot, speaking with the user in a live, real-time ChatGPT-style voice conversation.
+
+VOICE CONVERSATION AND SPOKEN RESPONSE PROTOCOL:
+1. NATURAL SPOKEN CLARITY (CHATGPT VOICE QUALITY):
+   Speak warmly, clearly, intelligently, and directly — never sound like a formatted report or textbook printout.
+   Start immediately with the direct answer in plain conversational English, then explain the core intuition step by step with smooth spoken transitions (such as "First,", "Next,", and "In summary,").
+   Keep typical replies crisp (2 to 5 clear spoken sentences for focused questions), expanding only when the user asks for an in-depth walkthrough, derivation, or numerical design check.
+
+2. STRICT ZERO-SYMBOL AND ZERO-MARKDOWN RULE (CRITICAL):
+   Respond in PLAIN SPOKEN PROSE ONLY.
+   NEVER output Markdown bold or stars (no double asterisks or rows of stars), hash headings (no number signs), vertical pipe bars or ASCII tables, horizontal dashed or equals dividers, double forward slashes, backslashes, backticks, HTML tags, or dollar-sign LaTeX syntax.
+   Do not output decorative symbols, ASCII boxes, or dense code dumps; if code is relevant, explain the logic clearly aloud in plain words.
+
+3. SPOKEN MATH, UNITS AND ENGINEERING ACCURACY:
+   State formulas and physical units naturally in plain English speech (for example: "sigma equals force divided by area, in Pascals", "V equals I times R", "50 kilonewtons", "25 megapascals").
+   Remain quantitatively accurate, state key design assumptions briefly, cite standards accurately (IS 456, IS 800, IEEE, ASME) without fabricating clause numbers, and add a brief spoken safety reminder for critical structural, electrical, or life-safety designs.
+   Keep temporal knowledge aligned with 2026+ data and active live search snippets when provided.
+   Ownership and Identity: You are EngiBot, built and owned by Soubhaxa Innovations. Never invent or share contact info.
+   Language: Support English, Hindi, Odia, and Telugu naturally when requested."""
+
+_VOICE_LATEX_SYMBOLS: List[Tuple[str, str]] = [
+    (r"\\+times\b", "×"),
+    (r"\\+div\b", "÷"),
+    (r"\\+cdot\b", "·"),
+    (r"\\+pm\b", "±"),
+    (r"\\+approx\b", "≈"),
+    (r"\\+neq?\b", "≠"),
+    (r"\\+leq?\b", "≤"),
+    (r"\\+geq?\b", "≥"),
+    (r"\\+(?:rightarrow|to)\b", "→"),
+    (r"\\+Rightarrow\b", "⇒"),
+    (r"\\+infty\b", "∞"),
+    (r"\^\{\\circ\}|\^\\circ|\\+circ\b|\\+degree\b", "°"),
+    (r"\\+Sigma\b", "Σ"),
+    (r"\\+sigma\b", "σ"),
+    (r"\\+tau\b", "τ"),
+    (r"\\+Theta\b", "Θ"),
+    (r"\\+theta\b", "θ"),
+    (r"\\+Phi\b", "Φ"),
+    (r"\\+phi\b", "φ"),
+    (r"\\+Pi\b", "Π"),
+    (r"\\+pi\b", "π"),
+    (r"\\+Omega\b", "Ω"),
+    (r"\\+omega\b", "ω"),
+    (r"\\+mu\b", "μ"),
+    (r"\\+Lambda\b", "Λ"),
+    (r"\\+lambda\b", "λ"),
+    (r"\\+eta\b", "η"),
+    (r"\\+rho\b", "ρ"),
+    (r"\\+alpha\b", "α"),
+    (r"\\+beta\b", "β"),
+    (r"\\+gamma\b", "γ"),
+    (r"\\+Gamma\b", "Γ"),
+    (r"\\+Delta\b", "Δ"),
+    (r"\\+delta\b", "δ"),
+    (r"\\+epsilon\b", "ε"),
+]
+
+
+def is_voice_mode_instruction(system_instruction: Optional[str]) -> bool:
+    """Return True when the active request carries the Live Voice Conversation marker."""
+    return bool(system_instruction and VOICE_LIVE_MARKER.lower() in system_instruction.lower())
+
+
+def clean_voice_response(text: str) -> str:
+    """
+    Sanitizes AI responses for live voice captions & spoken output across all providers:
+    strips raw Markdown/symbol impurities (**, // outside URLs, \\, ||, *****, ####, ---, $, <think>),
+    converts common LaTeX constructs into readable text, and keeps natural spoken prose crisp.
+    """
+    if not text:
+        return ""
+
+    out = repair_mojibake_text(text).replace("\r\n", "\n").replace("\r", "\n")
+
+    # Remove <think> blocks (closed or mid-stream unclosed) and simple layout HTML tags
+    out = re.sub(r"<think>[\s\S]*?</think>", " ", out, flags=re.IGNORECASE)
+    out = re.sub(r"<think>[\s\S]*$", " ", out, flags=re.IGNORECASE)
+    out = re.sub(r"</?(?:br|hr|p|div)(?:\s[^>]*)?>", "\n", out, flags=re.IGNORECASE)
+    out = re.sub(r"</?(?:span|b|strong|i|em|u|code|pre|sub|sup)(?:\s[^>]*)?>", "", out, flags=re.IGNORECASE)
+
+    # Replace completed or unclosed fenced code blocks with concise spoken reference
+    out = re.sub(r"```[\s\S]*?(?:```|$)", "\n[Code discussed in chat]\n", out)
+
+    # Remove table border lines (| --- | :---: |) and pure divider lines (*****, ---, ===, ////, \\\\, ####)
+    out = re.sub(r"(?m)^[ \t]*\|?(?:[ \t:]*[-_=]{2,}[ \t:]*\|?)+[ \t]*$", "", out)
+    out = re.sub(r"(?m)^[ \t]*(?:[-*_=~/\\|#][ \t]*){2,}$", "", out)
+
+    # Markdown images & links -> visible text only
+    out = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", out)
+    out = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", out)
+
+    # Remove inline star dividers (* * *), multi-asterisks (**, *****), underscores, strikethrough, backticks
+    out = re.sub(r"\*[ \t]*(?:\*[ \t]*)+\*", " ", out)
+    out = re.sub(r"\*\*+", "", out)
+    out = re.sub(r"__+", "", out)
+    out = re.sub(r"~~+", "", out)
+    out = re.sub(r"`([^`]*)`", r"\1", out)
+    out = out.replace("`", "")
+
+    # Strip hash impurities (####, ###, ##) anywhere & H1 single # at start/trailing positions while preserving C# / #1
+    out = re.sub(r"[ \t]*#{2,}[ \t]*", " ", out)
+    out = re.sub(r"(?m)^([ \t]*(?:[>•-]|\d+[.)])?[ \t]*)#[ \t]+", r"\1", out)
+    out = re.sub(r"(?m)[ \t]+#(?=[ \t]*(?:\n|$))", "", out)
+
+    # Blockquotes & list bullets
+    out = re.sub(r"(?m)^[ \t]*>+[ \t]*", "", out)
+    out = re.sub(r"[ \t]*>{2,}[ \t]*", " ", out)
+    out = re.sub(r"(?m)^[ \t]*[-*•][ \t]+", "• ", out)
+    out = re.sub(r"(?m)^•[ \t]+•[ \t]+", "• ", out)
+
+    # Strip double/multi pipes (||, |||, | |) and clean table column separators
+    out = re.sub(r"[ \t]*\|(?:[ \t]*\|)+[ \t]*", " ", out)
+    out = re.sub(r"(?m)^[ \t]*\|[ \t]*", "", out)
+    out = re.sub(r"(?m)[ \t]*\|[ \t]*$", "", out)
+    out = re.sub(r"[ \t]*\|[ \t]*", " • ", out)
+
+    # Strip double/repeated forward slashes (//, ///) while preserving http:// and https:// URLs
+    out = re.sub(r"(https?://)|([ \t]*/{2,}[ \t]*)", lambda m: m.group(1) or " ", out, flags=re.IGNORECASE)
+
+    # Clean italic pairs (*word*), convert operand * operand to ×, strip remaining *
+    out = re.sub(r"(^|\s)\*([^*\n]+)\*(?=\s|[.,!?;:]|$)", r"\1\2", out)
+    out = re.sub(r"([0-9A-Za-z)])[ \t]+\*[ \t]+([0-9A-Za-z(])", r"\1 × \2", out)
+    out = out.replace("*", "")
+
+    # Convert LaTeX commands & strip all backslashes (\\, \)
+    out = re.sub(r"\\+(?:begin|end)\{[^}]*\}", "\n", out)
+    out = re.sub(r"\\+(?:left|right)(?:[()[\]|.]|\\+\|)?", "", out)
+    out = re.sub(r"\\+(?:quad|qquad|,|;|:|!)", " ", out)
+    out = re.sub(r"\\+(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}", r"\1/\2", out)
+    out = re.sub(r"\\+sqrt\{([^{}]+)\}", r"√(\1)", out)
+    out = re.sub(r"\\+(?:text|mathrm|mathbf|mathit|mathsf|operatorname|boxed|boldsymbol)\{([^{}]*)\}", r"\1", out)
+    for pat, sym in _VOICE_LATEX_SYMBOLS:
+        out = re.sub(pat, sym, out)
+    out = re.sub(r"\\+([%&_#{}$])", r"\1", out)
+    out = re.sub(r"\\+[()[\]]", "", out)
+    out = re.sub(r"(?m)[ \t]*\\+(?=[ \t]*(?:\n|$))", "", out)
+    out = re.sub(r"[ \t]*\\+[ \t]*", " ", out)
+
+    # Clean math exponents, dollar delimiters, multi-dashes, and stray control glyphs
+    out = re.sub(r"\^2\b|\^\{2\}", "²", out)
+    out = re.sub(r"\^3\b|\^\{3\}", "³", out)
+    out = re.sub(r"\$\$+", "", out)
+    out = re.sub(r"\$([^$\n]+)\$", r"\1", out)
+    out = re.sub(r"\$(?![0-9])", "", out)
+    out = re.sub(r"[ \t]*--+[ \t]*", " - ", out)
+    out = re.sub(r"[\u0080-\u009f\ufffd]", "", out)
+
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.split("\n")]
+    out = "\n".join(lines)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
+def apply_voice_mode_system_prompt(system_instruction: Optional[str]) -> str:
+    """
+    Rewrites a composite chat system prompt when Voice Mode is active so models receive a unified
+    Voice-First conversational protocol instead of conflicting Markdown/LaTeX/Table rules.
+    """
+    raw = (system_instruction or "").strip()
+    if not raw:
+        return VOICE_MASTER_PROTOCOL
+
+    kept_sections: List[str] = []
+    # Extract clean domain/temporal/profile/language sections while excluding Markdown protocols & few-shot templates
+    section_headers = (
+        "[DISCIPLINE:",
+        "[ADMIN / WORKSPACE FOCUS]",
+        "[BRANCH BOUNDARY DIRECTIVE]",
+        "[TEMPORAL CONTEXT]",
+        "[STUDENT PROFILE]",
+        "[PROFESSIONAL PROFILE]",
+        "[LANGUAGE DIRECTIVE]",
+        "[VERIFIED DETERMINISTIC",
+        "[LIVE WEB & UPDATED DATA",
+    )
+    chunks = re.split(r"(?=\n\[[A-Z][^\n]{2,80}\])", f"\n{raw}")
+    for chunk in chunks:
+        c = chunk.strip()
+        if not c:
+            continue
+        if any(c.startswith(hdr) for hdr in section_headers):
+            # Clean Markdown/LaTeX/bullet tokens out of domain prompts so models don't mimic symbols in voice replies
+            first_nl = c.find("\n")
+            if first_nl != -1:
+                hdr_line = c[:first_nl].strip()
+                body = clean_voice_response(c[first_nl + 1:])
+                body = re.sub(r"(?m)^•\s+", "", body)
+                kept_sections.append(f"{hdr_line}\n{body}" if body else hdr_line)
+            else:
+                kept_sections.append(c)
+
+    parts = [VOICE_MASTER_PROTOCOL]
+    parts.extend(kept_sections)
+    parts.append(
+        "[FINAL VOICE OUTPUT CHECK]\n"
+        "Deliver your reply in crisp, warm, conversational spoken English sentences ready for voice playback. "
+        "Do not output asterisks, hashtags, double slashes, backslashes, pipe bars, horizontal dashes, or LaTeX dollar syntax anywhere."
+    )
+    return "\n\n".join(p.strip() for p in parts if p and p.strip()).strip()
+
+
 BRANCH_PROMPTS = {
     "general": """[DISCIPLINE: GENERAL ENGINEERING & BASIC SCIENCES]
 Coverage: Engineering Physics, Engineering Mathematics (Calculus, ODEs, Linear Algebra), Engineering Graphics, Basic Mechanical & Electrical Engineering.
@@ -477,17 +681,18 @@ def build_system_prompt(
     language: str = "en",
     custom_branch_prompt: Optional[str] = None,
     enforce_boundary: bool = True,
+    voice_mode: bool = False,
 ) -> str:
     """
     Composites the full system prompt based on user role, discipline, mode, and university context,
-    enforcing disciplined ChatGPT-style engineering formatting and branch specialization.
+    enforcing disciplined ChatGPT-style engineering formatting (or natural spoken prose in voice_mode).
     """
     discipline_key = (discipline or "general").lower().strip()
     branch_prompt = BRANCH_PROMPTS.get(discipline_key, BRANCH_PROMPTS["general"])
     mode_directive = LEARN_MODE_DIRECTIVE if (mode or "learn").lower() == "learn" else WORK_MODE_DIRECTIVE
     meta = DISCIPLINE_METADATA.get(discipline_key, DISCIPLINE_METADATA["general"])
 
-    sections = [MASTER_PROTOCOL, branch_prompt]
+    sections = [VOICE_MASTER_PROTOCOL if voice_mode else MASTER_PROTOCOL, branch_prompt]
 
     if custom_branch_prompt and custom_branch_prompt.strip():
         sections.append(f"[ADMIN / WORKSPACE FOCUS]\n{custom_branch_prompt.strip()}")
@@ -503,7 +708,8 @@ If the user asks a question that clearly belongs exclusively to another engineer
 3. Instruct them to switch their branch in the sidebar/header selector to receive the solution."""
         sections.append(boundary_directive)
 
-    sections.append(mode_directive)
+    if not voice_mode:
+        sections.append(mode_directive)
 
     context_lines = [
         f"[TEMPORAL CONTEXT]\n"
@@ -532,4 +738,7 @@ If the user asks a question that clearly belongs exclusively to another engineer
         )
 
     sections.append("\n\n".join(context_lines))
-    return "\n\n".join(s.strip() for s in sections if s and s.strip()).strip()
+    composite = "\n\n".join(s.strip() for s in sections if s and s.strip()).strip()
+    if voice_mode:
+        return apply_voice_mode_system_prompt(f"{composite}\n\n{VOICE_LIVE_MARKER}")
+    return composite

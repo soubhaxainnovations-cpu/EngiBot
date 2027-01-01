@@ -90,21 +90,41 @@ assert.equal(mergeTranscriptWithBase('Explain Ohm law', 'explain Ohm law'), 'Exp
 
 console.log('ALL VOICE ASSISTANT TESTS PASSED!');
 
-// 7. Voice caption formatter strips raw markdown/symbol impurities like **, --, ---, ###, $$
+// 7. Voice caption formatter & speech cleaner strip raw markdown/symbol impurities like **, //, \\, ||, *****, ####, --, $
 const dirtyMarkdown =
   '### **Stress Analysis**\n' +
   '---\n' +
+  '*****\n' +
   '- **Normal Stress:** $\\sigma = \\frac{F}{A}$ -- Force over area\n' +
-  '| Metric | Value |\n| --- | --- |\n| Safety | 2.0 |\n' +
+  '- ### Section Details\n' +
+  '1. #### Step Two\n' +
+  '**#### Hidden Header** // comment note || parallel bar \\\\ row break\n' +
+  'Inline stars * * * and P = V * I with $\\theta$ and $\\pi$\n' +
+  '| Metric | Value |\n| :--- | :---: |\n| Safety | 2.0 |\n' +
+  'Use C# cleanly; visit https://engibot.pages.dev // end\n' +
   '**Unclosed bold mid-stream';
 const cleanCaption = formatVoiceCaption(dirtyMarkdown);
-assert.equal(cleanCaption.includes('**'), false);
-assert.equal(cleanCaption.includes('--'), false);
-assert.equal(cleanCaption.includes('###'), false);
-assert.equal(cleanCaption.includes('$'), false);
+for (const impurity of ['**', '*****', '####', '###', '--', '$', '||', '\\\\', '\\', '*']) {
+  assert.equal(cleanCaption.includes(impurity), false, `Caption still contained ${impurity}: ${cleanCaption}`);
+}
+assert.equal(cleanCaption.includes('// comment'), false);
+assert.equal(cleanCaption.includes('// end'), false);
 assert.match(cleanCaption, /Stress Analysis/);
-assert.match(cleanCaption, /• Normal Stress:/);
-assert.match(cleanCaption, /F\/A/);
+assert.match(cleanCaption, /• Normal Stress: σ = F\/A - Force over area/);
+assert.match(cleanCaption, /• Section Details/);
+assert.match(cleanCaption, /1\. Step Two/);
+assert.match(cleanCaption, /Hidden Header comment note parallel bar row break/);
+assert.match(cleanCaption, /P = V × I with θ and π/);
+assert.match(cleanCaption, /Use C# cleanly; visit https:\/\/engibot\.pages\.dev end/);
 assert.match(cleanCaption, /Unclosed bold mid-stream/);
+
+const spokenDirty = formatTextForSpeech(dirtyMarkdown);
+for (const impurity of ['**', '*****', '####', '###', '--', '$', '||', '|', '\\\\', '\\', '//', '*', 'https://']) {
+  assert.equal(spokenDirty.includes(impurity), false, `Speech still contained ${impurity}: ${spokenDirty}`);
+}
+assert.match(spokenDirty, /F over A/);
+assert.match(spokenDirty, /sigma/);
+assert.match(spokenDirty, /theta/);
+assert.match(spokenDirty, /pi/);
 
 console.log('VOICE CAPTION IMPURITY TESTS PASSED!');

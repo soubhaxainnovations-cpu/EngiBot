@@ -2,7 +2,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -189,6 +189,103 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
             # Ensure JSON serializable
             dumped = json.dumps(sample)
             self.assertIn("messages", dumped)
+
+    def test_voice_mode_prompt_and_impurity_sanitization(self):
+        base_prompt = prompts.build_system_prompt(
+            discipline="mech",
+            mode="learn",
+            role="student",
+            university="BPUT",
+            semester=5,
+        )
+        composite_with_voice = (
+            f"{base_prompt}\n\n"
+            "[AUTO-TRAINED VERIFIED EXAMPLES]\n### Old Markdown Example\n**Bold**\n\n"
+            "[SESSION CONTEXT]\n"
+            "[LIVE VOICE CONVERSATION MODE] Speak naturally without formatting symbols."
+        )
+        rewritten = prompts.apply_voice_mode_system_prompt(composite_with_voice)
+        self.assertIn("VOICE CONVERSATION AND SPOKEN RESPONSE PROTOCOL", rewritten)
+        self.assertIn("Soubhaxa Innovations", rewritten)
+        self.assertIn("Mechanical Engineering", rewritten)
+        self.assertNotIn("ACTIVE MODE: LEARN MODE", rewritten)
+        self.assertNotIn("[AUTO-TRAINED VERIFIED EXAMPLES]", rewritten)
+        for bad_tok in ("**", "####", "###", "||", "\\", "//"):
+            self.assertNotIn(bad_tok, rewritten)
+
+        voice_built = prompts.build_system_prompt(discipline="cse", voice_mode=True)
+        self.assertIn("VOICE CONVERSATION AND SPOKEN RESPONSE PROTOCOL", voice_built)
+        self.assertNotIn("ACTIVE MODE: LEARN MODE", voice_built)
+
+        dirty = (
+            "<think>Internal thoughts</think>\n"
+            "**#### Summary** // key notes\n"
+            "*****\n"
+            "Step 1 // Step 2 || Step 3 \\\\ Next\n"
+            "1. #### Stress: $\\sigma = \\frac{F}{A}$ + $\\theta$ + $x^2$\n"
+            "- ### Use C# cleanly\n"
+            "| Metric | Value |\n| :--- | :---: |\n| Safety | 2.0 |\n"
+            "Docs: https://engibot.pages.dev // end"
+        )
+        cleaned = prompts.clean_voice_response(dirty)
+        for bad in ("**", "*****", "####", "###", "// end", "Step 1 //", "\\\\", "\\", "||", "---", "$", "<think>"):
+            self.assertNotIn(bad, cleaned, f"Found unexpected impurity {bad!r} in: {cleaned!r}")
+        self.assertIn("Summary key notes", cleaned)
+        self.assertIn("Step 1 Step 2 Step 3 Next", cleaned)
+        self.assertIn("1. Stress: σ = F/A + θ + x²", cleaned)
+        self.assertIn("• Use C# cleanly", cleaned)
+        self.assertIn("Metric • Value", cleaned)
+        self.assertIn("https://engibot.pages.dev", cleaned)
+
+    def test_ai_router_rewrites_prompt_and_cleans_voice_done_output(self):
+        captured_payload = {}
+
+        class _FakeResp:
+            status_code = 200
+            encoding = "utf-8"
+
+            def json(self):
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "#### **Ohm Law** // Voltage equals I || R \\\\ Always check ohms."
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 12},
+                }
+
+        def _fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            captured_payload.update(json or {})
+            return _FakeResp()
+
+        full_sys = (
+            prompts.build_system_prompt(discipline="eee", mode="learn")
+            + "\n\n[SESSION CONTEXT]\n[LIVE VOICE CONVERSATION MODE] Speak naturally."
+        )
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_test_key"}, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=_fake_post):
+                events = list(
+                    ai_router.iter_ai_response(
+                        system_instruction=full_sys,
+                        history_messages=[],
+                        new_user_message="Explain Ohm law",
+                        preferred_provider="groq",
+                        stream=False,
+                    )
+                )
+
+        sent_sys = captured_payload["messages"][0]["content"]
+        self.assertIn("VOICE CONVERSATION AND SPOKEN RESPONSE PROTOCOL", sent_sys)
+        self.assertNotIn("ACTIVE MODE: LEARN MODE", sent_sys)
+        done_ev = [e for e in events if e[0] == "done"][0]
+        self.assertNotIn("####", done_ev[1])
+        self.assertNotIn("**", done_ev[1])
+        self.assertNotIn("//", done_ev[1])
+        self.assertNotIn("||", done_ev[1])
+        self.assertNotIn("\\", done_ev[1])
+        self.assertIn("Ohm Law Voltage equals I R Always check ohms.", done_ev[1])
 
 
 if __name__ == "__main__":

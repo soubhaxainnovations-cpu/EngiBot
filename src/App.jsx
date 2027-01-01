@@ -16,6 +16,7 @@ import VoiceConversationModal from './components/VoiceConversationModal'
 import {
   collectSpeechTranscript,
   formatTextForSpeech,
+  formatVoiceCaption,
   mergeTranscriptWithBase,
   pickPreferredVoice,
   resolveRecognitionLanguage,
@@ -2967,12 +2968,14 @@ function App() {
     setIsLoading(true)
     setTimeout(() => scrollToBottom('smooth'), 40)
 
+    const isVoiceTurn = Boolean(options?.voiceMode)
     const chatPayload = {
       user_id: user.id,
       conversation_id: currentConversationId,
       message: sentMessage,
       discipline: activeDiscipline.id,
       system_instruction: typeof options?.systemInstruction === 'string' ? options.systemInstruction : '',
+      voice_mode: isVoiceTurn,
       mode: activeMode,
       language: language,
       attachment_url: fileUrl,
@@ -2995,8 +2998,12 @@ function App() {
     })
 
     const finalizeStreamMessage = (finalData, finalContent) => {
-      const safeContent = (finalContent || '').trim()
-        ? finalContent
+      const hasContent = Boolean((finalContent || '').trim())
+      const cleanedVoiceContent = hasContent && isVoiceTurn
+        ? (formatVoiceCaption(finalContent) || finalContent)
+        : finalContent
+      const safeContent = hasContent
+        ? cleanedVoiceContent
         : 'Error: No response was received from the AI service. Please tap Retry or switch models (e.g., Auto Route or Groq 120B).'
       setMessages(prev => prev.map((m) => {
         if (m.clientKey === streamKey) {
