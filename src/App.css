@@ -6158,3 +6158,38 @@
     overflow-x: auto;
   }
 }
+
+.server-offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0.65rem 0.9rem;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #b91c1c;
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.4;
+  flex-wrap: wrap;
+}
+
+.server-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: #ffffff;
+  color: #b91c1c;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.server-retry-btn:hover {
+  background: #fef2f2;
+}

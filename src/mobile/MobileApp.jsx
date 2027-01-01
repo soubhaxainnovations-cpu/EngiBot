@@ -342,7 +342,7 @@ export default function MobileApp() {
     let cancelled = false;
 
     const checkSync = async () => {
-      if (cancelled || isLoading || document.visibilityState !== 'visible') return;
+      if (cancelled || isLoading || isServerOffline || document.visibilityState !== 'visible') return;
       try {
         const qs = currentConversationId ? `?conversation_id=${encodeURIComponent(currentConversationId)}` : '';
         const res = await fetch(`${API_BASE}/api/sync/state/${user.id}${qs}`, {
@@ -372,13 +372,13 @@ export default function MobileApp() {
       }
     };
 
-    const timer = setInterval(checkSync, 4500);
+    const timer = setInterval(checkSync, 30000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, currentConversationId, isLoading]);
+  }, [user?.id, currentConversationId, isLoading, isServerOffline]);
 
   const handleSelectModel = (modelId) => {
     setSelectedModel(modelId);
@@ -564,7 +564,14 @@ export default function MobileApp() {
     const overridePrompt = typeof options.overridePrompt === 'string' ? options.overridePrompt.trim() : '';
     const effectiveModel = options.overrideModel || selectedModel;
 
-    if ((!input.trim() && !selectedFile && !overridePrompt) || isLoading || isUploading) return;
+    if (isLoading || isUploading) {
+      options.onStreamError?.('Still finishing the previous reply. Please wait a moment and try again.');
+      return;
+    }
+    if (!input.trim() && !selectedFile && !overridePrompt) {
+      options.onStreamError?.('Please enter or speak a question first.');
+      return;
+    }
 
     if (isListening && recognitionRef.current) {
       recognitionRef.current.stop();
@@ -675,13 +682,16 @@ export default function MobileApp() {
       if (finalMeta?.conversation_id && !currentConversationId) {
         setCurrentConversationId(finalMeta.conversation_id);
       }
+      const safeContent = (finalContent || '').trim()
+        ? finalContent
+        : 'Error: No response was received from the AI service. Please tap Retry or switch models.';
       setMessages((prev) =>
         prev.map((m) =>
           m.clientKey === streamKey
             ? {
                 ...m,
                 id: finalMeta?.ai_message_id ?? m.id,
-                content: finalContent ?? m.content,
+                content: safeContent,
                 model_used: finalMeta?.model_used ?? m.model_used,
                 attachment_url: finalMeta?.attachment_url ?? metaAtt?.attachment_url ?? m.attachment_url,
                 attachment_type: finalMeta?.attachment_type ?? metaAtt?.attachment_type ?? m.attachment_type,
@@ -693,7 +703,12 @@ export default function MobileApp() {
         )
       );
       setIsLoading(false);
-      options.onStreamComplete?.(finalContent ?? '');
+      setIsServerOffline(false);
+      if ((finalContent || '').trim()) {
+        options.onStreamComplete?.(safeContent);
+      } else {
+        options.onStreamError?.('No reply text was returned by the server. Tap Retry or try another model.');
+      }
       fetchConversations(false);
       if (cid) {
         lastSyncVersionRef.current = '';
@@ -727,25 +742,34 @@ export default function MobileApp() {
     }, 16);
 
     try {
-      const streamRes = await fetch(`${API_BASE}/api/chat/stream`, {
+      const reqInit = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getAuthHeadersFromUser(user) },
         body: JSON.stringify(payload),
         signal: abortCtrl.signal,
-      });
+      };
+      const sendWithWakeRetry = async (url) => {
+        let res = await fetch(url, reqInit);
+        if ([502, 503, 504].includes(res.status) && !abortCtrl.signal.aborted) {
+          await new Promise((r) => setTimeout(r, 1800));
+          res = await fetch(url, reqInit);
+        }
+        return res;
+      };
 
+      const streamRes = await sendWithWakeRetry(`${API_BASE}/api/chat/stream`);
       const contentType = streamRes.headers.get('content-type') || '';
 
       if (streamRes.status === 404 || streamRes.status === 405 || (streamRes.ok && !contentType.includes('text/event-stream'))) {
-        const fbRes = streamRes.ok
-          ? streamRes
-          : await fetch(`${API_BASE}/api/chat`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...getAuthHeadersFromUser(user) },
-              body: JSON.stringify(payload),
-              signal: abortCtrl.signal,
-            });
+        if (streamRes.ok && contentType.includes('text/html')) {
+          throw new Error('Backend proxy returned an HTML page instead of chat API JSON.');
+        }
+        const fbRes = streamRes.ok ? streamRes : await sendWithWakeRetry(`${API_BASE}/api/chat`);
         if (!fbRes.ok) {
+          if (fbRes.status === 429) {
+            setIsServerOffline(true);
+            throw new Error('Backend returned HTTP 429 (Render Free Tier rate limit/cooldown). Wait ~30-60s and retry.');
+          }
           const err = await fbRes.json().catch(() => ({}));
           throw new Error(err?.detail || `Server status ${fbRes.status}`);
         }
@@ -754,6 +778,10 @@ export default function MobileApp() {
         targetText = data.response || '';
         options.onStreamDelta?.(targetText);
       } else if (!streamRes.ok) {
+        if (streamRes.status === 429) {
+          setIsServerOffline(true);
+          throw new Error('Backend returned HTTP 429 (Render Free Tier rate limit/cooldown). Wait ~30-60s and retry.');
+        }
         const err = await streamRes.json().catch(() => ({}));
         throw new Error(err?.detail || `Server status ${streamRes.status}`);
       } else if (streamRes.body?.getReader) {

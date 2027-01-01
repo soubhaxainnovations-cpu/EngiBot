@@ -309,6 +309,7 @@ function App() {
   const [countdown, setCountdown] = useState(0)
   const [authAlert, setAuthAlert] = useState(null)
   const [isServerOffline, setIsServerOffline] = useState(false)
+  const [serverStatusNote, setServerStatusNote] = useState('')
 
   // Forgot Password State
   const [forgotStep, setForgotStep] = useState('request-otp') // 'request-otp' | 'reset-password'
@@ -1359,24 +1360,28 @@ function App() {
     setIsLoading(false)
   }
 
-  // Poll model status on mount
-  useEffect(() => {
-    const checkStatus = () => {
-      fetch(`${API_BASE}/api/model/status`)
-        .then(res => {
-          if (!res.ok) throw new Error('Status error');
-          return res.json();
-        })
-        .then(() => {
-          setIsServerOffline(false)
-        })
-        .catch(() => {
-          setIsServerOffline(true)
-        })
+  // Check backend health cleanly on mount (avoids constant polling that exhausts Render Free Tier)
+  const checkServerHealth = async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/model/status`)
+      if (res.status === 429) {
+        setIsServerOffline(true)
+        setServerStatusNote('Backend server (engibot-n8e6.onrender.com) returned HTTP 429 (Render Free Tier cooldown/rate limit). Wait ~30-60s and retry.')
+        return false
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      setIsServerOffline(false)
+      setServerStatusNote('')
+      return true
+    } catch {
+      setIsServerOffline(true)
+      setServerStatusNote('Backend server is waking up or temporarily unreachable. Click Retry to reconnect.')
+      return false
     }
-    checkStatus()
-    const interval = setInterval(checkStatus, 10000)
-    return () => clearInterval(interval)
+  }
+
+  useEffect(() => {
+    checkServerHealth()
   }, [])
 
   // Helper to attach signed bearer session token to authenticated requests
@@ -1531,7 +1536,7 @@ function App() {
     let cancelled = false;
 
     const checkCrossDeviceSync = async () => {
-      if (cancelled || isLoading || document.visibilityState !== 'visible') return;
+      if (cancelled || isLoading || isServerOffline || document.visibilityState !== 'visible') return;
       try {
         const qs = currentConversationId ? `?conversation_id=${encodeURIComponent(currentConversationId)}` : '';
         const res = await fetch(`${API_BASE}/api/sync/state/${user.id}${qs}`, {
@@ -1567,9 +1572,9 @@ function App() {
       }
     };
 
-    const timer = setInterval(checkCrossDeviceSync, 4000);
+    const timer = setInterval(checkCrossDeviceSync, 30000);
     const handleTabReturn = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !isServerOffline) {
         checkCrossDeviceSync();
       }
     };
@@ -1582,7 +1587,7 @@ function App() {
       document.removeEventListener('visibilitychange', handleTabReturn);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, currentConversationId, isLoading]);
+  }, [user?.id, currentConversationId, isLoading, isServerOffline]);
 
   const handleRunCalculator = async (type = calcTab) => {
     setCalcLoading(true);
@@ -2859,7 +2864,12 @@ function App() {
     const overridePrompt = typeof options?.overridePrompt === 'string' ? options.overridePrompt.trim() : ''
     const effectiveModel = typeof options?.overrideModel === 'string' && options.overrideModel ? options.overrideModel : selectedModel
 
-    if ((!input.trim() && !selectedFile && !overridePrompt) || isLoading || isUploading) {
+    if (isLoading || isUploading) {
+      options?.onStreamError?.('Still finishing the previous reply. Please wait a moment and try again.')
+      return
+    }
+    if (!input.trim() && !selectedFile && !overridePrompt) {
+      options?.onStreamError?.('Please enter or speak a question first.')
       return
     }
 
@@ -2973,12 +2983,15 @@ function App() {
     })
 
     const finalizeStreamMessage = (finalData, finalContent) => {
+      const safeContent = (finalContent || '').trim()
+        ? finalContent
+        : 'Error: No response was received from the AI service. Please tap Retry or switch models (e.g., Auto Route or Groq 120B).'
       setMessages(prev => prev.map((m) => {
         if (m.clientKey === streamKey) {
           return {
             ...m,
             id: finalData?.message_id ?? m.id,
-            content: finalContent,
+            content: safeContent,
             model_used: finalData?.model_used || m.model_used,
             feedback: 0,
             isStreaming: false,
@@ -2991,10 +3004,15 @@ function App() {
         return m
       }))
       setIsServerOffline(false)
+      setServerStatusNote('')
       if (!currentConversationId && finalData?.conversation_id) {
         setCurrentConversationId(finalData.conversation_id)
       }
-      options?.onStreamComplete?.(finalContent)
+      if ((finalContent || '').trim()) {
+        options?.onStreamComplete?.(safeContent)
+      } else {
+        options?.onStreamError?.('No reply text was returned by the server. Tap Retry or try another model.')
+      }
       fetchConversations(false)
       setTimeout(() => scrollToBottom('smooth'), 60)
     }
@@ -3029,48 +3047,67 @@ function App() {
     }, 16)
 
     try {
-      const streamRes = await fetch(`${API_BASE}/api/chat/stream`, {
+      const requestInit = {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify(chatPayload),
         signal: abortController.signal,
-      })
+      }
 
+      const fetchWithColdStartRetry = async (url) => {
+        let res = await fetch(url, requestInit)
+        if ([502, 503, 504].includes(res.status) && !abortController.signal.aborted) {
+          await new Promise(r => setTimeout(r, 1800))
+          res = await fetch(url, requestInit)
+        }
+        return res
+      }
+
+      const extractHttpError = async (res) => {
+        if (res.status === 429) {
+          setIsServerOffline(true)
+          const rateMsg = 'Backend server returned HTTP 429 (Render Free Tier rate limit / cooldown). Wait ~30-60 seconds or restart the backend service on Render.'
+          setServerStatusNote(rateMsg)
+          return rateMsg
+        }
+        let errMsg = `Server returned status ${res.status}`
+        try {
+          const ct = res.headers.get('content-type') || ''
+          if (ct.includes('application/json')) {
+            const err = await res.json()
+            errMsg = err.detail || err.message || errMsg
+          } else {
+            errMsg = `Backend server error (${res.status}). Render may be waking up or rate-limited.`
+          }
+        } catch {
+          errMsg = `Backend server unreachable (${res.status}). Please verify the backend is awake and retry.`
+        }
+        return errMsg
+      }
+
+      const streamRes = await fetchWithColdStartRetry(`${API_BASE}/api/chat/stream`)
       const contentType = streamRes.headers.get('content-type') || ''
 
       if (streamRes.status === 404 || streamRes.status === 405 || (streamRes.ok && !contentType.includes('text/event-stream'))) {
-        // Backwards-compatible fallback to /api/chat with smooth live typing reveal
+        if (streamRes.ok && contentType.includes('text/html')) {
+          throw new Error('Backend proxy returned an HTML challenge or fallback page instead of chat API JSON.')
+        }
         const fallbackRes = streamRes.ok
           ? streamRes
-          : await fetch(`${API_BASE}/api/chat`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(chatPayload),
-            signal: abortController.signal,
-          })
+          : await fetchWithColdStartRetry(`${API_BASE}/api/chat`)
         if (!fallbackRes.ok) {
-          let errMsg = `Server returned status ${fallbackRes.status}`
-          try {
-            const err = await fallbackRes.json()
-            errMsg = err.detail || err.message || errMsg
-          } catch {
-            errMsg = `Backend server unreachable (${fallbackRes.status}). Please make sure the backend is running.`
-          }
-          throw new Error(errMsg)
+          throw new Error(await extractHttpError(fallbackRes))
+        }
+        const fbType = fallbackRes.headers.get('content-type') || ''
+        if (!fbType.includes('application/json')) {
+          throw new Error('Server returned an unexpected non-JSON response.')
         }
         const data = await fallbackRes.json()
         donePayload = data
         targetText = data.response || ''
         options?.onStreamDelta?.(targetText)
       } else if (!streamRes.ok) {
-        let errMsg = `Server returned status ${streamRes.status}`
-        try {
-          const err = await streamRes.json()
-          errMsg = err.detail || err.message || errMsg
-        } catch {
-          errMsg = `Backend server unreachable (${streamRes.status}). Please make sure the backend is running.`
-        }
-        throw new Error(errMsg)
+        throw new Error(await extractHttpError(streamRes))
       } else if (streamRes.body && typeof streamRes.body.getReader === 'function') {
         const reader = streamRes.body.getReader()
         const decoder = new TextDecoder('utf-8')
@@ -3150,9 +3187,12 @@ function App() {
       }
       console.error('Error generating content:', error)
       const isConnectionErr = error.message === 'Failed to fetch' || error.message?.includes('NetworkError') || error.name === 'TypeError';
-      if (isConnectionErr) setIsServerOffline(true);
+      if (isConnectionErr) {
+        setIsServerOffline(true);
+        setServerStatusNote('Cannot reach the cloud backend (engibot-n8e6.onrender.com). Render may be sleeping or rate-limited (HTTP 429).');
+      }
       const msg = isConnectionErr
-        ? 'Cannot connect to backend server. Please verify your connection or try again in a moment.'
+        ? 'Cannot reach EngiBot backend server (engibot-n8e6.onrender.com may be sleeping or temporarily rate-limited with HTTP 429). Wait a moment and tap Retry.'
         : (error.message || 'Something went wrong.');
       options?.onStreamError?.(msg)
       setMessages(prev =>
@@ -6896,6 +6936,18 @@ function App() {
               </span>
             </div>
           )}
+          {isServerOffline && (
+            <div className="server-offline-banner" role="status">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                <span>{serverStatusNote || 'Backend connection interrupted. Server may be waking up or cooling down.'}</span>
+              </div>
+              <button type="button" className="server-retry-btn" onClick={checkServerHealth}>
+                <RefreshCw size={13} />
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
           {messages.length === 0 ? (
             <div className="empty-state">
               <div className="empty-state-icon">
@@ -7088,6 +7140,24 @@ function App() {
                         >
                           <Cpu size={13} />
                           <span>Retry with Groq 120B</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {msg.role === 'ai' && !msg.isStreaming && String(msg.content || '').startsWith('Error:') && (() => {
+                    const prevUserPrompt = messages.slice(0, index).reverse().find(m => m.role === 'user')?.content || '';
+                    if (!prevUserPrompt) return null;
+                    return (
+                      <div className="gemma-notice-actions">
+                        <button
+                          type="button"
+                          className="gemma-recovery-btn primary"
+                          disabled={isLoading}
+                          onClick={() => handleSendMessage(null, { overridePrompt: prevUserPrompt })}
+                        >
+                          <RefreshCw size={13} />
+                          <span>Retry Last Question</span>
                         </button>
                       </div>
                     );

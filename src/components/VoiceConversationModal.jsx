@@ -70,6 +70,7 @@ export default function VoiceConversationModal({
   const restartTimerRef = useRef(null);
   const committedDraftRef = useRef('');
   const latestDraftRef = useRef('');
+  const lastPromptRef = useRef('');
 
   const speechQueueRef = useRef([]);
   const isUtteranceActiveRef = useRef(false);
@@ -313,6 +314,7 @@ export default function VoiceConversationModal({
     const prompt = String(rawPromptText || '').trim();
     if (!prompt || !isOpenRef.current) return;
 
+    lastPromptRef.current = prompt;
     stopRecognition();
     stopSpeechOutput();
     committedDraftRef.current = '';
@@ -686,7 +688,20 @@ export default function VoiceConversationModal({
           <p className="voice-status-sub">{statusMeta.sub}</p>
         </div>
 
-        {voiceError && <div className="voice-error-chip">{voiceError}</div>}
+        {voiceError && (
+          <div className="voice-error-chip">
+            <div>{voiceError}</div>
+            {lastPromptRef.current && (
+              <button
+                type="button"
+                className="voice-retry-btn"
+                onClick={() => dispatchVoiceTurn(lastPromptRef.current)}
+              >
+                Retry Last Question
+              </button>
+            )}
+          </div>
+        )}
 
         {liveTranscript && phase === 'listening' && (
           <div className="voice-caption-draft">&ldquo;{liveTranscript}&rdquo;</div>
