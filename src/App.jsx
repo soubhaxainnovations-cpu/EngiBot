@@ -8,10 +8,12 @@ import {
   BookOpen, Briefcase, Calculator, GraduationCap, FileCheck, Award,
   Shield, BarChart3, Users, Search, Power, Clock, TrendingUp, Lock,
   SlidersHorizontal, CreditCard, Server, QrCode, Copy, ThumbsUp, ThumbsDown, AlertTriangle, Square,
-  Smartphone, ExternalLink, Menu
+  Smartphone, ExternalLink, Menu, AudioLines
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
+import VoiceConversationModal from './components/VoiceConversationModal'
+import { formatTextForSpeech, pickPreferredVoice, splitSpeechChunks } from './shared/voiceAssistant'
 import './App.css'
 
 const IMAGE_SIZE_PRESETS = {
@@ -294,6 +296,7 @@ function App() {
   const recognitionRef = useRef(null)
   const [isListening, setIsListening] = useState(false)
   const [speakingIndex, setSpeakingIndex] = useState(null)
+  const [showVoiceModal, setShowVoiceModal] = useState(false)
 
   // Auth state
   const [authMode, setAuthMode] = useState('otp') // 'otp' | 'login' | 'register' | 'forgot'
@@ -1927,40 +1930,33 @@ function App() {
 
     window.speechSynthesis.cancel();
 
-    const clean = (text || '')
-      .replace(/```[\s\S]*?```/g, ' Code snippet omitted. ')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/\$\$?([^$]+)\$\$?/g, '$1')
-      .replace(/[*#_~>\\{}]/g, ' ')
-      .replace(/https?:\/\/\S+/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (!clean) return;
-
-    const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.rate = 1.0;
-    utterance.pitch = 1.0;
+    const clean = formatTextForSpeech(text);
+    const chunks = splitSpeechChunks(clean, 210);
+    if (chunks.length === 0) return;
 
     const voices = window.speechSynthesis.getVoices();
-    const naturalVoice = voices.find(v => v.lang.startsWith('en') && (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Neural')))
-      || voices.find(v => v.lang.startsWith('en'))
-      || voices[0];
-    if (naturalVoice) {
-      utterance.voice = naturalVoice;
-    }
+    const naturalVoice = pickPreferredVoice(voices);
+    let cancelled = false;
 
-    utterance.onend = () => {
-      setSpeakingIndex(null);
-    };
-
-    utterance.onerror = () => {
-      setSpeakingIndex(null);
+    const speakChunk = (chunkIdx) => {
+      if (cancelled || chunkIdx >= chunks.length) {
+        setSpeakingIndex(null);
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunks[chunkIdx]);
+      utterance.rate = 1.0;
+      utterance.pitch = 1.0;
+      if (naturalVoice) utterance.voice = naturalVoice;
+      utterance.onend = () => speakChunk(chunkIdx + 1);
+      utterance.onerror = () => {
+        cancelled = true;
+        setSpeakingIndex(null);
+      };
+      window.speechSynthesis.speak(utterance);
     };
 
     setSpeakingIndex(index);
-    window.speechSynthesis.speak(utterance);
+    speakChunk(0);
   };
 
   useEffect(() => {
@@ -2842,6 +2838,7 @@ function App() {
     activeStreamKeyRef.current = null
     setIsLoading(false)
     setShowAccountModal(false)
+    setShowVoiceModal(false)
     setIsMobileSidebarOpen(false)
     setAccountSummary(null)
     setUser(null)
@@ -2953,7 +2950,7 @@ function App() {
       conversation_id: currentConversationId,
       message: sentMessage,
       discipline: activeDiscipline.id,
-      system_instruction: '',
+      system_instruction: typeof options?.systemInstruction === 'string' ? options.systemInstruction : '',
       mode: activeMode,
       language: language,
       attachment_url: fileUrl,
@@ -2997,6 +2994,7 @@ function App() {
       if (!currentConversationId && finalData?.conversation_id) {
         setCurrentConversationId(finalData.conversation_id)
       }
+      options?.onStreamComplete?.(finalContent)
       fetchConversations(false)
       setTimeout(() => scrollToBottom('smooth'), 60)
     }
@@ -3063,6 +3061,7 @@ function App() {
         const data = await fallbackRes.json()
         donePayload = data
         targetText = data.response || ''
+        options?.onStreamDelta?.(targetText)
       } else if (!streamRes.ok) {
         let errMsg = `Server returned status ${streamRes.status}`
         try {
@@ -3117,9 +3116,11 @@ function App() {
                 }
               } else if (ev.type === 'delta' && ev.content) {
                 targetText += ev.content
+                options?.onStreamDelta?.(targetText)
               } else if (ev.type === 'done') {
                 donePayload = ev
                 targetText = ev.response ?? targetText
+                options?.onStreamDelta?.(targetText)
               } else if (ev.type === 'error') {
                 throw new Error(ev.detail || 'Error generating response.')
               }
@@ -3153,6 +3154,7 @@ function App() {
       const msg = isConnectionErr
         ? 'Cannot connect to backend server. Please verify your connection or try again in a moment.'
         : (error.message || 'Something went wrong.');
+      options?.onStreamError?.(msg)
       setMessages(prev =>
         prev.map(m =>
           m.clientKey === streamKey
@@ -7310,7 +7312,18 @@ function App() {
                   disabled={isLoading || isUploading}
                 >
                   {isListening ? <MicOff size={15} /> : <Mic size={15} />}
-                  <span>{isListening ? 'Listening...' : 'Voice'}</span>
+                  <span>{isListening ? 'Listening...' : 'Dictate'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="toolbar-action-btn live-voice-btn"
+                  onClick={() => setShowVoiceModal(true)}
+                  title="Start Live Voice Conversation with EngiBot (Like ChatGPT)"
+                  disabled={isUploading}
+                >
+                  <AudioLines size={15} />
+                  <span>Voice Chat</span>
                 </button>
 
                 {isLoading && !isUploading ? (
@@ -8129,7 +8142,20 @@ function App() {
         </div>
       )}
 
-      {/* Account & Data Management, Web <-> Mobile Handoff, and Admin Control Center Modals */}
+      {/* Account & Data Management, Web <-> Mobile Handoff, Voice Conversation, and Admin Control Center Modals */}
+      <VoiceConversationModal
+        open={showVoiceModal}
+        onClose={() => setShowVoiceModal(false)}
+        onSendVoiceMessage={(spokenPrompt, callbacks) =>
+          handleSendMessage(null, {
+            overridePrompt: spokenPrompt,
+            ...callbacks,
+          })
+        }
+        onStopGeneration={handleStopGeneration}
+        disciplineName={activeDiscipline.name}
+        modelName={currentModelConfig.shortName}
+      />
       {renderAccountModal()}
       {renderMobileBridgeModal()}
       {renderAdminModal()}

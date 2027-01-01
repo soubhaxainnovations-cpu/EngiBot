@@ -1244,6 +1244,19 @@
   animation: mic-pulse 1.3s infinite;
 }
 
+.live-voice-btn {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(139, 92, 246, 0.16));
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.live-voice-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  color: #ffffff;
+  border-color: transparent;
+}
+
 .toolbar-send-btn {
   display: inline-flex;
   align-items: center;
@@ -2775,6 +2788,34 @@
 
   .account-stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .voice-btn:not(.listening) span {
+    display: none;
+  }
+
+  .voice-btn:not(.listening) {
+    padding: 0 0.55rem;
+    min-width: 32px;
+  }
+
+  .live-voice-btn {
+    padding: 0 0.55rem;
+    font-size: 0.72rem;
+  }
+
+  .toolbar-send-btn {
+    padding: 0 0.72rem;
+    font-size: 0.75rem;
+  }
+
+  .chatbox-model-pill {
+    padding: 0.28rem 0.52rem;
+    font-size: 0.72rem;
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

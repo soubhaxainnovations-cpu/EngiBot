@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  AudioLines,
   Bot,
   Calculator,
   Check,
@@ -36,6 +37,7 @@ import {
   Zap,
 } from 'lucide-react';
 import ChatMessageMarkdown from '../components/ChatMessageMarkdown';
+import VoiceConversationModal from '../components/VoiceConversationModal';
 import MobileAuthScreen from './MobileAuthScreen';
 import MobileDrawer from './MobileDrawer';
 import {
@@ -60,6 +62,7 @@ import {
 } from '../shared/engibotConstants';
 import { switchToDesktopSite } from '../shared/deviceRouting';
 import { prepareAttachmentFile } from '../shared/mediaHelpers';
+import { formatTextForSpeech, pickPreferredVoice, splitSpeechChunks } from '../shared/voiceAssistant';
 import './MobileApp.css';
 
 enforceHttpsIfNeeded();
@@ -143,6 +146,7 @@ export default function MobileApp() {
   const [diagramSheetOpen, setDiagramSheetOpen] = useState(false);
   const [logsSheetOpen, setLogsSheetOpen] = useState(false);
   const [accountSheetOpen, setAccountSheetOpen] = useState(false);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [lightboxImage, setLightboxImage] = useState(null);
 
   const [calculationLogs, setCalculationLogs] = useState([]);
@@ -496,20 +500,29 @@ export default function MobileApp() {
       return;
     }
     window.speechSynthesis.cancel();
-    const clean = (text || '')
-      .replace(/```[\s\S]*?```/g, ' Code snippet omitted. ')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/\$\$?([^$]+)\$\$?/g, '$1')
-      .replace(/[*#_~>\\{}]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!clean) return;
-    const utt = new SpeechSynthesisUtterance(clean);
-    utt.onend = () => setSpeakingIndex(null);
-    utt.onerror = () => setSpeakingIndex(null);
+    const clean = formatTextForSpeech(text);
+    const chunks = splitSpeechChunks(clean, 210);
+    if (chunks.length === 0) return;
+    const preferredVoice = pickPreferredVoice(window.speechSynthesis.getVoices());
+    let stopped = false;
+
+    const speakNext = (idxChunk) => {
+      if (stopped || idxChunk >= chunks.length) {
+        setSpeakingIndex(null);
+        return;
+      }
+      const utt = new SpeechSynthesisUtterance(chunks[idxChunk]);
+      if (preferredVoice) utt.voice = preferredVoice;
+      utt.onend = () => speakNext(idxChunk + 1);
+      utt.onerror = () => {
+        stopped = true;
+        setSpeakingIndex(null);
+      };
+      window.speechSynthesis.speak(utt);
+    };
+
     setSpeakingIndex(idx);
-    window.speechSynthesis.speak(utt);
+    speakNext(0);
   };
 
   const handleCopyMessage = async (content, idx) => {
@@ -637,7 +650,7 @@ export default function MobileApp() {
       conversation_id: currentConversationId,
       message: sentText,
       discipline: activeDiscipline.id,
-      system_instruction: '',
+      system_instruction: typeof options.systemInstruction === 'string' ? options.systemInstruction : '',
       mode: activeMode,
       language: 'en',
       attachment_url: fileUrl,
@@ -680,6 +693,7 @@ export default function MobileApp() {
         )
       );
       setIsLoading(false);
+      options.onStreamComplete?.(finalContent ?? '');
       fetchConversations(false);
       if (cid) {
         lastSyncVersionRef.current = '';
@@ -738,6 +752,7 @@ export default function MobileApp() {
         const data = await fbRes.json();
         donePayload = data;
         targetText = data.response || '';
+        options.onStreamDelta?.(targetText);
       } else if (!streamRes.ok) {
         const err = await streamRes.json().catch(() => ({}));
         throw new Error(err?.detail || `Server status ${streamRes.status}`);
@@ -784,9 +799,11 @@ export default function MobileApp() {
                 }
               } else if (ev.type === 'delta' && ev.content) {
                 targetText += ev.content;
+                options.onStreamDelta?.(targetText);
               } else if (ev.type === 'done') {
                 donePayload = ev;
                 targetText = ev.response ?? targetText;
+                options.onStreamDelta?.(targetText);
               } else if (ev.type === 'error') {
                 throw new Error(ev.detail || 'Error generating response.');
               }
@@ -816,6 +833,7 @@ export default function MobileApp() {
       const errText = isConn
         ? 'Cannot connect to backend server. Please verify your internet connection or retry.'
         : err.message || 'Something went wrong.';
+      options.onStreamError?.(errText);
       setMessages((prev) =>
         prev.map((m) => (m.clientKey === streamKey ? { ...m, content: `Error: ${errText}`, isStreaming: false } : m))
       );
@@ -1257,8 +1275,18 @@ export default function MobileApp() {
                     <Video size={14} />
                     <span>Video</span>
                   </button>
-                  <button type="button" className="m-composer-chip-btn" onClick={toggleListening} aria-label="Voice input">
+                  <button type="button" className="m-composer-chip-btn" onClick={toggleListening} aria-label="Voice dictation">
                     {isListening ? <MicOff size={14} color="var(--m-danger)" /> : <Mic size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="m-composer-chip-btn"
+                    style={{ background: 'var(--m-accent-soft)', color: 'var(--m-accent)', borderColor: 'var(--m-accent)' }}
+                    onClick={() => setVoiceModalOpen(true)}
+                    aria-label="Live voice call"
+                  >
+                    <AudioLines size={14} />
+                    <span>Talk</span>
                   </button>
                 </div>
               </div>
@@ -1411,6 +1439,20 @@ export default function MobileApp() {
             />
 
             <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+
+            <VoiceConversationModal
+              open={voiceModalOpen}
+              onClose={() => setVoiceModalOpen(false)}
+              onSendVoiceMessage={(spokenPrompt, callbacks) =>
+                handleSendMessage(null, {
+                  overridePrompt: spokenPrompt,
+                  ...callbacks,
+                })
+              }
+              onStopGeneration={handleStopGeneration}
+              disciplineName={activeDiscipline.shortName}
+              modelName={currentModelConfig.shortName}
+            />
           </>
         )}
       </div>
