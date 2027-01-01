@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import {
   VOICE_SYSTEM_CONTEXT,
+  collectSpeechTranscript,
   extractReadySentences,
   formatTextForSpeech,
+  mergeTranscriptWithBase,
   pickPreferredVoice,
   splitSpeechChunks,
 } from '../src/shared/voiceAssistant.js';
@@ -62,5 +64,27 @@ const mockVoices = [
 ];
 assert.equal(pickPreferredVoice(mockVoices).voiceURI, 'aria-nat');
 assert.equal(pickPreferredVoice(mockVoices, 'en-basic').voiceURI, 'en-basic');
+
+// 6. Speech transcript collector never duplicates interim or Android Chrome overlapping final parts
+const mockResults = [
+  { isFinal: true, 0: { transcript: 'Calculate' } },
+  { isFinal: true, 0: { transcript: 'Calculate beam bending' } },
+  { isFinal: false, 0: { transcript: 'for SSB' } },
+];
+const collected = collectSpeechTranscript(mockResults);
+assert.equal(collected.finalText, 'Calculate beam bending');
+assert.equal(collected.interimText, 'for SSB');
+assert.equal(collected.combined, 'Calculate beam bending for SSB');
+
+// Repeated exact final item is skipped
+const dupResults = [
+  { isFinal: true, 0: { transcript: 'Hello' } },
+  { isFinal: true, 0: { transcript: 'Hello' } },
+];
+assert.equal(collectSpeechTranscript(dupResults).finalText, 'Hello');
+
+// Merging with base preserves existing composer draft cleanly
+assert.equal(mergeTranscriptWithBase('Question:', 'explain Ohm law'), 'Question: explain Ohm law');
+assert.equal(mergeTranscriptWithBase('Explain Ohm law', 'explain Ohm law'), 'Explain Ohm law');
 
 console.log('ALL VOICE ASSISTANT TESTS PASSED!');

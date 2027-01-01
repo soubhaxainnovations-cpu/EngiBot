@@ -9,6 +9,77 @@ export const getSpeechRecognitionConstructor = () => {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 };
 
+export const resolveRecognitionLanguage = (preferredLang = 'auto') => {
+  if (preferredLang && preferredLang !== 'auto') {
+    return preferredLang;
+  }
+  if (typeof Intl !== 'undefined') {
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+      if (tz === 'Asia/Kolkata' || tz === 'Asia/Calcutta') {
+        return 'en-IN';
+      }
+    } catch {
+      // ignore Intl errors
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    if (navigator.language.toLowerCase().startsWith('en')) {
+      return navigator.language;
+    }
+  }
+  return 'en-US';
+};
+
+/**
+ * Rebuilds clean non-duplicated final + interim text from a SpeechRecognitionResultList.
+ * Handles Android Chrome's repeated final segment bug cleanly.
+ */
+export const collectSpeechTranscript = (results = []) => {
+  const finalParts = [];
+  const interimParts = [];
+  const len = results?.length || 0;
+
+  for (let i = 0; i < len; i += 1) {
+    const res = results[i];
+    const piece = String(res?.[0]?.transcript || '').trim();
+    if (!piece) continue;
+
+    if (res?.isFinal) {
+      const prev = finalParts[finalParts.length - 1] || '';
+      const prevLow = prev.toLowerCase();
+      const pieceLow = piece.toLowerCase();
+      if (prevLow && pieceLow === prevLow) {
+        continue;
+      }
+      if (prevLow && pieceLow.startsWith(prevLow) && pieceLow.length > prevLow.length) {
+        // Android Chrome occasionally re-emits accumulated text inside the next final result
+        finalParts[finalParts.length - 1] = piece;
+      } else {
+        finalParts.push(piece);
+      }
+    } else {
+      interimParts.push(piece);
+    }
+  }
+
+  const finalText = finalParts.join(' ').trim();
+  const interimText = interimParts.join(' ').trim();
+  const combined = [finalText, interimText].filter(Boolean).join(' ').trim();
+  return { finalText, interimText, combined };
+};
+
+export const mergeTranscriptWithBase = (baseText = '', segmentText = '') => {
+  const base = String(baseText || '').trim();
+  const seg = String(segmentText || '').trim();
+  if (!base) return seg;
+  if (!seg) return base;
+  const baseLow = base.toLowerCase();
+  const segLow = seg.toLowerCase();
+  if (baseLow.endsWith(segLow)) return base;
+  return `${base} ${seg}`;
+};
+
 export const formatTextForSpeech = (rawText) => {
   if (!rawText) return '';
   return String(rawText)

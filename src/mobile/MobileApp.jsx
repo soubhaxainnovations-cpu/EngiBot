@@ -62,7 +62,14 @@ import {
 } from '../shared/engibotConstants';
 import { switchToDesktopSite } from '../shared/deviceRouting';
 import { prepareAttachmentFile } from '../shared/mediaHelpers';
-import { formatTextForSpeech, pickPreferredVoice, splitSpeechChunks } from '../shared/voiceAssistant';
+import {
+  collectSpeechTranscript,
+  formatTextForSpeech,
+  mergeTranscriptWithBase,
+  pickPreferredVoice,
+  resolveRecognitionLanguage,
+  splitSpeechChunks,
+} from '../shared/voiceAssistant';
 import './MobileApp.css';
 
 enforceHttpsIfNeeded();
@@ -159,6 +166,7 @@ export default function MobileApp() {
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const dictationBaseRef = useRef('');
   const streamAbortRef = useRef(null);
   const streamTimerRef = useRef(null);
   const activeStreamKeyRef = useRef(null);
@@ -466,25 +474,29 @@ export default function MobileApp() {
       return;
     }
     try {
+      dictationBaseRef.current = input.trim();
       const rec = new SpeechRec();
-      rec.lang = 'en-US';
+      rec.lang = resolveRecognitionLanguage();
       rec.interimResults = true;
       rec.continuous = false;
+      rec.maxAlternatives = 1;
       rec.onstart = () => setIsListening(true);
       rec.onresult = (event) => {
-        let spoken = '';
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          spoken += event.results[i][0].transcript;
-        }
-        if (spoken) {
-          setInput((prev) => {
-            const t = prev.trim();
-            return t ? `${t} ${spoken.trim()}` : spoken.trim();
-          });
+        const { combined } = collectSpeechTranscript(event.results);
+        if (combined) {
+          setInput(mergeTranscriptWithBase(dictationBaseRef.current, combined));
         }
       };
-      rec.onerror = () => setIsListening(false);
-      rec.onend = () => setIsListening(false);
+      rec.onerror = (event) => {
+        setIsListening(false);
+        if (event?.error === 'not-allowed' || event?.error === 'service-not-allowed') {
+          alert('Microphone access was blocked. Allow microphone permission in browser settings.');
+        }
+      };
+      rec.onend = () => {
+        recognitionRef.current = null;
+        setIsListening(false);
+      };
       recognitionRef.current = rec;
       rec.start();
     } catch {

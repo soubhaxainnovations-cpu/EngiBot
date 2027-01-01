@@ -14,10 +14,13 @@ import {
 } from 'lucide-react';
 import {
   VOICE_SYSTEM_CONTEXT,
+  collectSpeechTranscript,
   extractReadySentences,
   formatTextForSpeech,
   getSpeechRecognitionConstructor,
+  mergeTranscriptWithBase,
   pickPreferredVoice,
+  resolveRecognitionLanguage,
   splitSpeechChunks,
 } from '../shared/voiceAssistant';
 import './VoiceConversationModal.css';
@@ -47,6 +50,21 @@ export default function VoiceConversationModal({
       return 1.0;
     }
   });
+  const [speechLang, setSpeechLang] = useState(() => {
+    try {
+      return localStorage.getItem('engibot_voice_lang') || 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [pauseMs, setPauseMs] = useState(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('engibot_voice_pause_ms') || '2000', 10);
+      return Number.isFinite(saved) && saved >= 1000 && saved <= 4000 ? saved : 2000;
+    } catch {
+      return 2000;
+    }
+  });
   const [handsFree, setHandsFree] = useState(true);
   const [isMutedOutput, setIsMutedOutput] = useState(false);
   const [showCaptions, setShowCaptions] = useState(true);
@@ -65,10 +83,16 @@ export default function VoiceConversationModal({
   const mutedOutputRef = useRef(false);
   const selectedVoiceRef = useRef(selectedVoiceURI);
   const speechRateRef = useRef(speechRate);
+  const speechLangRef = useRef(speechLang);
+  const pauseMsRef = useRef(pauseMs);
   const recognitionRef = useRef(null);
   const silenceTimerRef = useRef(null);
   const restartTimerRef = useRef(null);
-  const committedDraftRef = useRef('');
+  const orbDecayTimerRef = useRef(null);
+  const fatalSttErrorRef = useRef(false);
+  const emptyCyclesRef = useRef(0);
+
+  const priorSegmentBaseRef = useRef('');
   const latestDraftRef = useRef('');
   const lastPromptRef = useRef('');
 
@@ -78,11 +102,7 @@ export default function VoiceConversationModal({
   const emittedRawIdxRef = useRef(0);
   const speechGenerationRef = useRef(0);
 
-  const audioCtxRef = useRef(null);
-  const mediaStreamRef = useRef(null);
-  const rafRef = useRef(null);
   const captionsEndRef = useRef(null);
-
   const hasSpeechRec = Boolean(getSpeechRecognitionConstructor());
 
   const setPhaseSynced = (next) => {
@@ -90,23 +110,13 @@ export default function VoiceConversationModal({
     setPhase(next);
   };
 
-  useEffect(() => {
-    handsFreeRef.current = handsFree;
-  }, [handsFree]);
+  useEffect(() => { handsFreeRef.current = handsFree; }, [handsFree]);
+  useEffect(() => { mutedOutputRef.current = isMutedOutput; }, [isMutedOutput]);
+  useEffect(() => { selectedVoiceRef.current = selectedVoiceURI; }, [selectedVoiceURI]);
+  useEffect(() => { speechRateRef.current = speechRate; }, [speechRate]);
+  useEffect(() => { speechLangRef.current = speechLang; }, [speechLang]);
+  useEffect(() => { pauseMsRef.current = pauseMs; }, [pauseMs]);
 
-  useEffect(() => {
-    mutedOutputRef.current = isMutedOutput;
-  }, [isMutedOutput]);
-
-  useEffect(() => {
-    selectedVoiceRef.current = selectedVoiceURI;
-  }, [selectedVoiceURI]);
-
-  useEffect(() => {
-    speechRateRef.current = speechRate;
-  }, [speechRate]);
-
-  // Load browser speech synthesis voices
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return undefined;
     const refreshVoices = () => {
@@ -138,9 +148,22 @@ export default function VoiceConversationModal({
     }
   };
 
+  const pulseOrb = (level = 0.6) => {
+    setOrbLevel(level);
+    if (orbDecayTimerRef.current) clearTimeout(orbDecayTimerRef.current);
+    orbDecayTimerRef.current = setTimeout(() => {
+      setOrbLevel(0.12);
+    }, 280);
+  };
+
   const stopRecognition = () => {
     stopSilenceTimer();
     stopRestartTimer();
+    if (orbDecayTimerRef.current) {
+      clearTimeout(orbDecayTimerRef.current);
+      orbDecayTimerRef.current = null;
+    }
+    setOrbLevel(0);
     const rec = recognitionRef.current;
     recognitionRef.current = null;
     if (rec) {
@@ -148,10 +171,12 @@ export default function VoiceConversationModal({
         rec.onresult = null;
         rec.onerror = null;
         rec.onend = null;
+        rec.onspeechstart = null;
+        rec.onsoundstart = null;
         rec.abort?.();
         rec.stop?.();
       } catch {
-        // ignore stop error
+        // ignore stop errors
       }
     }
   };
@@ -170,74 +195,12 @@ export default function VoiceConversationModal({
     }
   };
 
-  const releaseAudioMonitor = () => {
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => {
-        try { t.stop(); } catch { /* ignore */ }
-      });
-      mediaStreamRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      try { audioCtxRef.current.close(); } catch { /* ignore */ }
-      audioCtxRef.current = null;
-    }
-    setOrbLevel(0);
-  };
-
   const unlockBrowserTTS = () => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
       window.speechSynthesis.resume();
     } catch {
       // ignore
-    }
-  };
-
-  const startAudioVisualizer = async () => {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    // Skip dual mic capture on Android/iOS mobile where SpeechRecognition requests exclusive audio hardware
-    const ua = navigator.userAgent || '';
-    if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return;
-    if (!navigator.mediaDevices?.getUserMedia || audioCtxRef.current) return;
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      if (!isOpenRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      mediaStreamRef.current = stream;
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      audioCtxRef.current = ctx;
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      source.connect(analyser);
-      const buf = new Uint8Array(analyser.frequencyBinCount);
-
-      const tick = () => {
-        if (!isOpenRef.current || !audioCtxRef.current) return;
-        analyser.getByteTimeDomainData(buf);
-        let sumSq = 0;
-        for (let i = 0; i < buf.length; i += 1) {
-          const centered = (buf[i] - 128) / 128;
-          sumSq += centered * centered;
-        }
-        const rms = Math.sqrt(sumSq / buf.length);
-        setOrbLevel(Math.min(1, rms * 3.8));
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
-    } catch {
-      // Visualizer gracefully degrades to CSS animations when mic permission isn't granted
     }
   };
 
@@ -262,7 +225,7 @@ export default function VoiceConversationModal({
             if (isOpenRef.current && phaseRef.current !== 'thinking') {
               startListeningTurn();
             }
-          }, 360);
+          }, 380);
         } else {
           setPhaseSynced('paused');
         }
@@ -317,7 +280,7 @@ export default function VoiceConversationModal({
     lastPromptRef.current = prompt;
     stopRecognition();
     stopSpeechOutput();
-    committedDraftRef.current = '';
+    priorSegmentBaseRef.current = '';
     latestDraftRef.current = '';
     setLiveTranscript('');
     setVoiceError('');
@@ -385,15 +348,22 @@ export default function VoiceConversationModal({
     });
   };
 
-  function startListeningTurn() {
+  function startListeningTurn(keepPreviousDraft = false) {
     if (!isOpenRef.current) return;
     stopSpeechOutput();
     stopRecognition();
     unlockBrowserTTS();
+    fatalSttErrorRef.current = false;
     setVoiceError('');
-    committedDraftRef.current = '';
-    latestDraftRef.current = '';
-    setLiveTranscript('');
+
+    if (!keepPreviousDraft) {
+      priorSegmentBaseRef.current = '';
+      latestDraftRef.current = '';
+      setLiveTranscript('');
+      emptyCyclesRef.current = 0;
+    } else {
+      priorSegmentBaseRef.current = latestDraftRef.current.trim();
+    }
 
     const SpeechRec = getSpeechRecognitionConstructor();
     if (!SpeechRec) {
@@ -405,82 +375,122 @@ export default function VoiceConversationModal({
 
     setPhaseSynced('listening');
 
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+    const isMobileBrowser = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+
     try {
       const rec = new SpeechRec();
-      rec.lang = 'en-US';
+      rec.lang = resolveRecognitionLanguage(speechLangRef.current);
       rec.interimResults = true;
-      rec.continuous = true;
+      // Avoid Android Chrome's duplicated transcript bug by keeping continuous=false on mobile
+      rec.continuous = !isMobileBrowser;
+      rec.maxAlternatives = 1;
+
+      rec.onaudiostart = () => {
+        setOrbLevel(0.25);
+      };
+
+      rec.onsoundstart = () => {
+        pulseOrb(0.45);
+      };
+
+      rec.onspeechstart = () => {
+        emptyCyclesRef.current = 0;
+        pulseOrb(0.75);
+      };
 
       rec.onresult = (event) => {
         if (!isOpenRef.current || phaseRef.current !== 'listening') return;
-        let finalized = committedDraftRef.current;
-        let interim = '';
+        emptyCyclesRef.current = 0;
+        pulseOrb(0.8);
 
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const piece = event.results[i][0]?.transcript || '';
-          if (event.results[i].isFinal) {
-            finalized = finalized ? `${finalized.trim()} ${piece.trim()}` : piece.trim();
-          } else {
-            interim = interim ? `${interim} ${piece}` : piece;
-          }
-        }
-        committedDraftRef.current = finalized;
-        const combined = [finalized.trim(), interim.trim()].filter(Boolean).join(' ').trim();
-        latestDraftRef.current = combined;
-        setLiveTranscript(combined);
+        const { combined } = collectSpeechTranscript(event.results);
+        const fullDraft = mergeTranscriptWithBase(priorSegmentBaseRef.current, combined);
+
+        latestDraftRef.current = fullDraft;
+        setLiveTranscript(fullDraft);
 
         stopSilenceTimer();
-        if (combined) {
+        if (fullDraft) {
           silenceTimerRef.current = setTimeout(() => {
             if (isOpenRef.current && phaseRef.current === 'listening' && latestDraftRef.current.trim()) {
               dispatchVoiceTurn(latestDraftRef.current.trim());
             }
-          }, 1350);
+          }, pauseMsRef.current);
         }
-      };
-
-      rec.onspeechstart = () => {
-        setOrbLevel((lvl) => Math.max(lvl, 0.45));
       };
 
       rec.onerror = (event) => {
         const errCode = event?.error || '';
         if (errCode === 'aborted') return;
+
         if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
-          setVoiceError('Microphone access was blocked. Allow microphone permission or use the keyboard fallback below.');
+          fatalSttErrorRef.current = true;
+          setVoiceError('Microphone access was blocked. Allow microphone permission in browser site settings, or type below.');
           setShowManualInput(true);
           setPhaseSynced('paused');
           return;
         }
-        if (errCode === 'no-speech' && isOpenRef.current && phaseRef.current === 'listening') {
+        if (errCode === 'audio-capture') {
+          fatalSttErrorRef.current = true;
+          setVoiceError('No working microphone input detected (or another app holds the mic). Check audio input or type below.');
+          setShowManualInput(true);
+          setPhaseSynced('paused');
           return;
         }
-        if (errCode === 'audio-capture') {
-          setVoiceError('No active microphone detected. Check your mic or type below.');
+        if (errCode === 'network') {
+          fatalSttErrorRef.current = true;
+          setVoiceError('Browser speech server unreachable ("network"). Try Chrome, check microphone/network access, or type below.');
+          setShowManualInput(true);
           setPhaseSynced('paused');
+          return;
+        }
+        if (errCode === 'language-not-supported' && speechLangRef.current !== 'en-US') {
+          speechLangRef.current = 'en-US';
+          setSpeechLang('en-US');
+          return;
+        }
+        if (errCode === 'no-speech') {
+          emptyCyclesRef.current += 1;
         }
       };
 
       rec.onend = () => {
-        if (!isOpenRef.current || phaseRef.current !== 'listening') return;
+        recognitionRef.current = null;
+        if (!isOpenRef.current || phaseRef.current !== 'listening' || fatalSttErrorRef.current) return;
+
         const pending = latestDraftRef.current.trim();
         if (pending) {
-          dispatchVoiceTurn(pending);
-        } else {
-          // Some browsers close recognition cleanly after timeout; resume gently if still listening
-          restartTimerRef.current = setTimeout(() => {
-            if (isOpenRef.current && phaseRef.current === 'listening' && !recognitionRef.current) {
-              startListeningTurn();
+          // Wait briefly on mobile before auto-submitting so user can add another clause if needed
+          stopSilenceTimer();
+          silenceTimerRef.current = setTimeout(() => {
+            if (isOpenRef.current && phaseRef.current === 'listening' && latestDraftRef.current.trim()) {
+              dispatchVoiceTurn(latestDraftRef.current.trim());
             }
-          }, 220);
-          recognitionRef.current = null;
+          }, isMobileBrowser ? Math.min(1100, pauseMsRef.current) : 450);
+          return;
         }
+
+        emptyCyclesRef.current += 1;
+        if (emptyCyclesRef.current >= 4) {
+          setPhaseSynced('paused');
+          setVoiceError('No speech heard yet. Tap the orb when you are ready to speak.');
+          return;
+        }
+
+        restartTimerRef.current = setTimeout(() => {
+          if (isOpenRef.current && phaseRef.current === 'listening' && !fatalSttErrorRef.current) {
+            startListeningTurn(true);
+          }
+        }, 320);
       };
 
       recognitionRef.current = rec;
       rec.start();
     } catch {
-      setVoiceError('Could not start speech recognition. Tap Talk or type below.');
+      fatalSttErrorRef.current = true;
+      setVoiceError('Could not start browser speech recognition. Tap Speak or use the keyboard input below.');
+      setShowManualInput(true);
       setPhaseSynced('paused');
     }
   }
@@ -492,19 +502,16 @@ export default function VoiceConversationModal({
       setVoiceError('');
       setLiveTranscript('');
       setShowSettings(false);
-      startAudioVisualizer();
-      startListeningTurn();
+      startListeningTurn(false);
     } else {
       isOpenRef.current = false;
       stopRecognition();
       stopSpeechOutput();
-      releaseAudioMonitor();
     }
     return () => {
       isOpenRef.current = false;
       stopRecognition();
       stopSpeechOutput();
-      releaseAudioMonitor();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -514,11 +521,10 @@ export default function VoiceConversationModal({
   const handleOrbClick = () => {
     unlockBrowserTTS();
     if (phase === 'speaking' || phase === 'thinking') {
-      // ChatGPT-style instant barge-in / interrupt
       if (phase === 'thinking') {
         onStopGeneration?.();
       }
-      startListeningTurn();
+      startListeningTurn(false);
     } else if (phase === 'listening') {
       if (liveTranscript.trim()) {
         dispatchVoiceTurn(liveTranscript.trim());
@@ -527,7 +533,7 @@ export default function VoiceConversationModal({
         setPhaseSynced('paused');
       }
     } else {
-      startListeningTurn();
+      startListeningTurn(false);
     }
   };
 
@@ -537,7 +543,6 @@ export default function VoiceConversationModal({
     }
     stopRecognition();
     stopSpeechOutput();
-    releaseAudioMonitor();
     onClose();
   };
 
@@ -555,7 +560,7 @@ export default function VoiceConversationModal({
       title: liveTranscript ? 'Listening...' : 'Speak now',
       sub: liveTranscript
         ? 'Pause briefly to send, or tap the orb to send immediately'
-        : 'EngiBot is listening hands-free',
+        : `Listening (${resolveRecognitionLanguage(speechLang)})`,
     },
     thinking: {
       title: 'Thinking...',
@@ -567,7 +572,7 @@ export default function VoiceConversationModal({
     },
     paused: {
       title: 'Voice paused',
-      sub: 'Tap the orb or Start Speaking when ready',
+      sub: 'Tap the orb or Speak when ready',
     },
   }[phase];
 
@@ -592,7 +597,7 @@ export default function VoiceConversationModal({
             className="voice-top-icon-btn"
             onClick={() => setShowSettings((v) => !v)}
             aria-label="Voice settings"
-            title="Voice persona, speed & hands-free settings"
+            title="Voice persona, accent, pause timing & hands-free settings"
           >
             <SlidersHorizontal size={17} />
           </button>
@@ -611,7 +616,47 @@ export default function VoiceConversationModal({
       {showSettings && (
         <div className="voice-settings-popover">
           <div className="voice-setting-row">
-            <label htmlFor="engibot-voice-select">Voice Persona</label>
+            <label htmlFor="engibot-voice-lang">Listening Accent / Language</label>
+            <select
+              id="engibot-voice-lang"
+              className="voice-setting-select"
+              value={speechLang}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSpeechLang(next);
+                speechLangRef.current = next;
+                try { localStorage.setItem('engibot_voice_lang', next); } catch { /* ignore */ }
+                if (phaseRef.current === 'listening') startListeningTurn(false);
+              }}
+            >
+              <option value="auto">Auto Detect ({resolveRecognitionLanguage('auto')})</option>
+              <option value="en-IN">English (India • en-IN)</option>
+              <option value="en-US">English (US • en-US)</option>
+              <option value="en-GB">English (UK • en-GB)</option>
+            </select>
+          </div>
+
+          <div className="voice-setting-row">
+            <label htmlFor="engibot-voice-pause">Auto-Send Pause Delay ({(pauseMs / 1000).toFixed(1)}s)</label>
+            <select
+              id="engibot-voice-pause"
+              className="voice-setting-select"
+              value={String(pauseMs)}
+              onChange={(e) => {
+                const next = parseInt(e.target.value, 10);
+                setPauseMs(next);
+                pauseMsRef.current = next;
+                try { localStorage.setItem('engibot_voice_pause_ms', String(next)); } catch { /* ignore */ }
+              }}
+            >
+              <option value="1400">1.4s (Fast)</option>
+              <option value="2000">2.0s (Balanced)</option>
+              <option value="3000">3.0s (Thoughtful Pauses)</option>
+            </select>
+          </div>
+
+          <div className="voice-setting-row">
+            <label htmlFor="engibot-voice-select">Reply Voice Persona</label>
             <select
               id="engibot-voice-select"
               className="voice-setting-select"
@@ -786,7 +831,7 @@ export default function VoiceConversationModal({
             <span>{liveTranscript.trim() ? 'Send Now' : 'Mute Mic'}</span>
           </button>
         ) : (
-          <button type="button" className="voice-primary-pill" onClick={startListeningTurn}>
+          <button type="button" className="voice-primary-pill" onClick={() => startListeningTurn(false)}>
             <Mic size={16} />
             <span>Speak</span>
           </button>

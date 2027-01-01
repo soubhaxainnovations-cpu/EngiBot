@@ -13,7 +13,14 @@ import {
 import { QRCodeSVG } from 'qrcode.react'
 import ChatMessageMarkdown from './components/ChatMessageMarkdown'
 import VoiceConversationModal from './components/VoiceConversationModal'
-import { formatTextForSpeech, pickPreferredVoice, splitSpeechChunks } from './shared/voiceAssistant'
+import {
+  collectSpeechTranscript,
+  formatTextForSpeech,
+  mergeTranscriptWithBase,
+  pickPreferredVoice,
+  resolveRecognitionLanguage,
+  splitSpeechChunks,
+} from './shared/voiceAssistant'
 import './App.css'
 
 const IMAGE_SIZE_PRESETS = {
@@ -294,6 +301,7 @@ function App() {
 
   // Voice Interaction State
   const recognitionRef = useRef(null)
+  const dictationBaseRef = useRef('')
   const [isListening, setIsListening] = useState(false)
   const [speakingIndex, setSpeakingIndex] = useState(null)
   const [showVoiceModal, setShowVoiceModal] = useState(false)
@@ -1875,41 +1883,45 @@ function App() {
 
     if (isListening) {
       if (recognitionRef.current) {
-        recognitionRef.current.stop();
+        try { recognitionRef.current.stop(); } catch { /* ignore */ }
       }
       setIsListening(false);
       return;
     }
 
     try {
+      dictationBaseRef.current = input.trim();
       const recognition = new SpeechRec();
-      recognition.lang = 'en-US';
+      recognition.lang = resolveRecognitionLanguage();
       recognition.interimResults = true;
       recognition.continuous = false;
+      recognition.maxAlternatives = 1;
 
       recognition.onstart = () => {
         setIsListening(true);
       };
 
       recognition.onresult = (event) => {
-        let currentTranscript = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          currentTranscript += event.results[i][0].transcript;
-        }
-        if (currentTranscript) {
-          setInput(prev => {
-            const trimmed = prev.trim();
-            return trimmed ? `${trimmed} ${currentTranscript.trim()}` : currentTranscript;
-          });
+        const { combined } = collectSpeechTranscript(event.results);
+        if (combined) {
+          setInput(mergeTranscriptWithBase(dictationBaseRef.current, combined));
         }
       };
 
       recognition.onerror = (event) => {
         console.warn("Speech recognition error:", event.error);
         setIsListening(false);
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          alert("Microphone access was blocked. Allow microphone permission in your browser site settings.");
+        } else if (event.error === 'network') {
+          alert("Browser speech service hit a network error. Please check connectivity or try Chrome / typing directly.");
+        } else if (event.error === 'audio-capture') {
+          alert("No working microphone detected. Please check your microphone device.");
+        }
       };
 
       recognition.onend = () => {
+        recognitionRef.current = null;
         setIsListening(false);
       };
 
