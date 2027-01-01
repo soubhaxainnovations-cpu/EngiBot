@@ -176,7 +176,7 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
 
     def test_curated_seed_dataset_validates_all_samples(self):
         samples = get_curated_seed_samples()
-        self.assertGreaterEqual(len(samples), 8)
+        self.assertGreaterEqual(len(samples), 14)
         disciplines = {s["metadata"]["discipline"] for s in samples}
         self.assertEqual(disciplines, {"cse", "civil", "eee", "ece", "mech", "general"})
         for idx, sample in enumerate(samples):
@@ -189,6 +189,13 @@ class TestPromptsAndTrainingPipeline(unittest.TestCase):
             # Ensure JSON serializable
             dumped = json.dumps(sample)
             self.assertIn("messages", dumped)
+
+        from training.build_dataset import stratified_train_eval_split
+        train_split, eval_split = stratified_train_eval_split(samples, eval_ratio=0.25, seed=42)
+        self.assertGreaterEqual(len(eval_split), 5)
+        self.assertEqual(len(train_split) + len(eval_split), len(samples))
+        eval_discs = {s["metadata"]["discipline"] for s in eval_split}
+        self.assertEqual(eval_discs, {"cse", "civil", "eee", "ece", "mech", "general"})
 
     def test_voice_mode_prompt_and_impurity_sanitization(self):
         base_prompt = prompts.build_system_prompt(

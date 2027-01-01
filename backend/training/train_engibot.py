@@ -143,7 +143,7 @@ def train_with_unsloth(args, train_rows, eval_rows):
     from datasets import Dataset
     from unsloth import FastLanguageModel
     from trl import SFTTrainer
-    from transformers import TrainingArguments
+    from transformers import EarlyStoppingCallback, TrainingArguments
 
     model, tokenizer = FastLanguageModel.from_pretrained(
         model_name=args.base_model,
@@ -173,6 +173,31 @@ def train_with_unsloth(args, train_rows, eval_rows):
 
     train_ds = Dataset.from_list(train_rows).map(format_chat)
     eval_ds = Dataset.from_list(eval_rows).map(format_chat) if eval_rows else None
+    has_eval = bool(eval_ds and len(eval_rows) > 0)
+
+    train_args = TrainingArguments(
+        output_dir=args.output_dir,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        warmup_ratio=0.08,
+        num_train_epochs=args.epochs,
+        learning_rate=args.lr,
+        fp16=not _supports_bf16(),
+        bf16=_supports_bf16(),
+        logging_steps=5,
+        save_strategy="epoch",
+        eval_strategy="epoch" if has_eval else "no",
+        load_best_model_at_end=has_eval,
+        metric_for_best_model="eval_loss" if has_eval else None,
+        greater_is_better=False if has_eval else None,
+        save_total_limit=2,
+        optim="adamw_8bit",
+        weight_decay=args.weight_decay,
+        lr_scheduler_type="cosine",
+        seed=42,
+        report_to="none",
+    )
+    callbacks = [EarlyStoppingCallback(early_stopping_patience=args.early_stopping_patience)] if has_eval else []
 
     trainer = SFTTrainer(
         model=model,
@@ -183,23 +208,9 @@ def train_with_unsloth(args, train_rows, eval_rows):
         max_seq_length=args.max_seq_len,
         dataset_num_proc=2,
         packing=False,
-        args=TrainingArguments(
-            output_dir=args.output_dir,
-            per_device_train_batch_size=args.batch_size,
-            gradient_accumulation_steps=args.grad_accum,
-            warmup_ratio=0.05,
-            num_train_epochs=args.epochs,
-            learning_rate=args.lr,
-            fp16=not _supports_bf16(),
-            bf16=_supports_bf16(),
-            logging_steps=5,
-            save_strategy="epoch",
-            optim="adamw_8bit",
-            weight_decay=0.01,
-            lr_scheduler_type="cosine",
-            seed=42,
-            report_to="none",
-        ),
+        neftune_noise_alpha=args.neftune_noise if args.neftune_noise > 0 else None,
+        callbacks=callbacks,
+        args=train_args,
     )
 
     trainer.train()
@@ -244,7 +255,7 @@ def train_with_trl_fallback(args, train_rows, eval_rows):
     import torch
     from datasets import Dataset
     from peft import LoraConfig
-    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TrainingArguments
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, EarlyStoppingCallback, TrainingArguments
     from trl import SFTTrainer
 
     bnb_config = BitsAndBytesConfig(
@@ -268,7 +279,7 @@ def train_with_trl_fallback(args, train_rows, eval_rows):
     peft_config = LoraConfig(
         r=args.lora_r,
         lora_alpha=args.lora_alpha,
-        lora_dropout=0.05,
+        lora_dropout=args.lora_dropout,
         bias="none",
         task_type="CAUSAL_LM",
         target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
@@ -283,6 +294,30 @@ def train_with_trl_fallback(args, train_rows, eval_rows):
 
     train_ds = Dataset.from_list(train_rows).map(format_chat)
     eval_ds = Dataset.from_list(eval_rows).map(format_chat) if eval_rows else None
+    has_eval = bool(eval_ds and len(eval_rows) > 0)
+
+    train_args = TrainingArguments(
+        output_dir=args.output_dir,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        warmup_ratio=0.08,
+        num_train_epochs=args.epochs,
+        learning_rate=args.lr,
+        fp16=not _supports_bf16(),
+        bf16=_supports_bf16(),
+        logging_steps=5,
+        save_strategy="epoch",
+        eval_strategy="epoch" if has_eval else "no",
+        load_best_model_at_end=has_eval,
+        metric_for_best_model="eval_loss" if has_eval else None,
+        greater_is_better=False if has_eval else None,
+        save_total_limit=2,
+        weight_decay=args.weight_decay,
+        lr_scheduler_type="cosine",
+        seed=42,
+        report_to="none",
+    )
+    callbacks = [EarlyStoppingCallback(early_stopping_patience=args.early_stopping_patience)] if has_eval else []
 
     trainer = SFTTrainer(
         model=model,
@@ -292,19 +327,9 @@ def train_with_trl_fallback(args, train_rows, eval_rows):
         peft_config=peft_config,
         dataset_text_field="text",
         max_seq_length=args.max_seq_len,
-        args=TrainingArguments(
-            output_dir=args.output_dir,
-            per_device_train_batch_size=args.batch_size,
-            gradient_accumulation_steps=args.grad_accum,
-            num_train_epochs=args.epochs,
-            learning_rate=args.lr,
-            fp16=not _supports_bf16(),
-            bf16=_supports_bf16(),
-            logging_steps=5,
-            save_strategy="epoch",
-            lr_scheduler_type="cosine",
-            report_to="none",
-        ),
+        neftune_noise_alpha=args.neftune_noise if args.neftune_noise > 0 else None,
+        callbacks=callbacks,
+        args=train_args,
     )
 
     trainer.train()
@@ -352,7 +377,11 @@ def main():
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=4)
-    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--lr", type=float, default=1.5e-4)
+    parser.add_argument("--lora-dropout", type=float, default=0.05)
+    parser.add_argument("--weight-decay", type=float, default=0.05)
+    parser.add_argument("--neftune-noise", type=float, default=5.0)
+    parser.add_argument("--early-stopping-patience", type=int, default=2)
     parser.add_argument("--max-seq-len", type=int, default=4096)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)

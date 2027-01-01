@@ -532,7 +532,187 @@ Orthographic projection represents a 3D object in 2D views (Front, Top, Side). T
         }),
     ))
 
+    # 10. CSE - Learn Mode (Dijkstra Shortest Path)
+    samples.append(_make_sample(
+        discipline="cse",
+        mode="learn",
+        user_query="Explain Dijkstra's shortest path algorithm with Python heapq code and time complexity.",
+        assistant_answer=r"""### Complexity & Intuition
+
+Dijkstra's algorithm finds single-source shortest paths on graphs with **non-negative edge weights** by greedily settling the closest unvisited vertex using a min-priority queue.
+- **Time Complexity (Binary Heap):** $O((V + E)\log V)$
+- **Auxiliary Space:** $O(V + E)$
+
+```python
+import heapq
+
+def dijkstra(graph: dict[int, list[tuple[int, int]]], src: int) -> dict[int, float]:
+    dist = {node: float('inf') for node in graph}
+    dist[src] = 0.0
+    pq = [(0.0, src)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist[u]:
+            continue
+        for v, w in graph[u]:
+            if d + w < dist[v]:
+                dist[v] = d + w
+                heapq.heappush(pq, (dist[v], v))
+    return dist
+```
+
+### Exam / Viva Tip
+- Dijkstra fails when negative-weight edges exist; use Bellman-Ford ($O(V \cdot E)$) for negative weights.""",
+    ))
+
+    # 11. Civil - Work Mode (Shallow Footing Bearing Capacity per IS 6403 / Terzaghi)
+    samples.append(_make_sample(
+        discipline="civil",
+        mode="work",
+        role="professional",
+        user_query="Compute ultimate bearing capacity of a 2 m wide strip footing at 1.2 m depth in cohesive-frictional soil with c=15 kPa, unit weight 18 kN/m3, Nc=17.7, Nq=7.4, Ngamma=5.0.",
+        assistant_answer=r"""### Executive Summary
+
+Using Terzaghi's general shear equation for a shallow strip footing:
+- **Ultimate Bearing Capacity:** $q_u = \mathbf{515.34\text{ kPa}}$
+- **Safe Bearing Capacity ($\text{FOS} = 2.5$):** $q_{\text{safe}} \approx \mathbf{219.10\text{ kPa}}$ (with $\gamma D_f$ overburden restoration).
+
+### Formula & Calculation Verification
+
+$$q_u = c N_c + \gamma D_f N_q + 0.5 \gamma B N_\gamma$$
+
+1. Cohesion term: $15 \times 17.7 = 265.50\text{ kPa}$
+2. Surcharge term: $18 \times 1.2 \times 7.4 = 159.84\text{ kPa}$
+3. Width term: $0.5 \times 18 \times 2.0 \times 5.0 = 90.00\text{ kPa}$
+4. Total: $q_u = 265.50 + 159.84 + 90.00 = \mathbf{515.34\text{ kPa}}$
+
+> **Safety Notice:** This calculation is for educational and preliminary engineering assessment only. Final construction designs must be verified and stamped by a licensed Professional Engineer.""",
+    ))
+
+    # 12. Mechanical - Learn Mode (Otto Cycle Thermal Efficiency)
+    samples.append(_make_sample(
+        discipline="mech",
+        mode="learn",
+        user_query="Find the air-standard Otto cycle thermal efficiency for a compression ratio of 9 with gamma = 1.4.",
+        assistant_answer=r"""### Concept & Formula
+
+For an ideal air-standard Otto cycle with compression ratio $r$ and ratio of specific heats $\gamma$:
+
+$$\eta_{\text{Otto}} = 1 - \frac{1}{r^{\gamma - 1}}$$
+
+### Step-by-Step Solution
+
+1. Compute exponent: $\gamma - 1 = 1.4 - 1 = 0.4$
+2. Substitute $r = 9$: $r^{0.4} = 9^{0.4} \approx 2.4082$
+3. Evaluate efficiency:
+   $$\eta_{\text{Otto}} = 1 - \frac{1}{2.4082} = 0.5848 = \mathbf{58.48\%}$$
+
+### Exam / Viva Tip
+- Otto efficiency depends purely on compression ratio $r$ and $\gamma$, independent of heat added in the ideal air-standard model.""",
+    ))
+
+    # 13. EEE - Learn Mode (3-Phase Transformer & Power Efficiency Condition)
+    samples.append(_make_sample(
+        discipline="eee",
+        mode="learn",
+        user_query="A 100 kVA, 11 kV / 415 V transformer has iron loss of 1.2 kW and full-load copper loss of 1.8 kW. Find its kVA load for maximum efficiency.",
+        assistant_answer=r"""### Concept & Formula
+
+Maximum transformer efficiency occurs when **variable copper loss equals constant core (iron) loss**:
+
+$$S_{\max\eta} = S_{\text{rated}} \sqrt{\frac{P_i}{P_{cu,\text{fl}}}}$$
+
+### Step-by-Step Solution
+
+1. Ratio of losses: $\frac{P_i}{P_{cu,\text{fl}}} = \frac{1.2\text{ kW}}{1.8\text{ kW}} = 0.6667$
+2. Load at maximum efficiency:
+   $$S_{\max\eta} = 100\text{ kVA} \times \sqrt{0.6667} = 100 \times 0.8165 = \mathbf{81.65\text{ kVA}}$$
+
+### Exam / Viva Tip
+- Efficiency rises with power factor and peaks at $x = \sqrt{P_i / P_{cu,\text{fl}}}$ per-unit load.""",
+    ))
+
+    # 14. ECE - Learn Mode (Inverting Op-Amp Gain & Input Impedance)
+    samples.append(_make_sample(
+        discipline="ece",
+        mode="learn",
+        user_query="Design an ideal inverting operational amplifier with closed-loop gain of -10 and input resistance of 10 kOhm.",
+        assistant_answer=r"""### Concept & Formula
+
+In an ideal inverting op-amp, the inverting terminal sits at virtual ground ($v_- \approx 0\text{ V}$):
+$$R_{\text{in}} = R_1, \qquad A_v = -\frac{R_f}{R_1}$$
+
+### Design Values
+
+1. Set input resistor to match requested input impedance: **$R_1 = 10\text{ k}\Omega$**.
+2. Compute feedback resistor:
+   $$R_f = |A_v| \cdot R_1 = 10 \times 10\text{ k}\Omega = \mathbf{100\text{ k}\Omega}$$
+
+### Exam / Viva Tip
+- Non-ideal finite open-loop gain $A_{OL}$ introduces a gain error factor $\approx 1 + (1 + R_f/R_1)/A_{OL}$.""",
+    ))
+
+    # 15. General Engineering - Learn Mode (Eigenvalues of 2x2 Symmetric Matrix)
+    samples.append(_make_sample(
+        discipline="general",
+        mode="learn",
+        user_query="Find the eigenvalues of the 2x2 symmetric matrix A = [[4, 2], [2, 4]].",
+        assistant_answer=r"""### Concept & Formula
+
+Eigenvalues $\lambda$ satisfy the characteristic equation $\det(A - \lambda I) = 0$.
+
+### Step-by-Step Solution
+
+1. Form $(A - \lambda I)$:
+   $$(4 - \lambda)^2 - 4 = 0$$
+2. Solve for $\lambda$:
+   $$\lambda^2 - 8\lambda + 12 = (\lambda - 6)(\lambda - 2) = 0$$
+3. **Eigenvalues:** **$\lambda_1 = 6$, $\lambda_2 = 2$**
+
+### Verification Check
+- Trace $= 4 + 4 = 8 = 6 + 2$ and $\det(A) = 16 - 4 = 12 = 6 \times 2$.""",
+    ))
+
     return samples
+
+
+def stratified_train_eval_split(
+    samples: List[Dict[str, Any]],
+    eval_ratio: float = 0.25,
+    seed: int = 42,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Split samples cleanly by (discipline, mode) bucket so every engineering branch appears in
+    both training and held-out evaluation splits instead of overfitting on a tiny single-sample eval set.
+    """
+    if len(samples) <= 3 or eval_ratio <= 0:
+        return list(samples), []
+
+    rng = random.Random(seed)
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for s in samples:
+        meta = s.get("metadata") or {}
+        disc = str(meta.get("discipline") or "general").lower().strip()
+        buckets.setdefault(disc, []).append(s)
+
+    eval_rows: List[Dict[str, Any]] = []
+    train_rows: List[Dict[str, Any]] = []
+    for disc_key in sorted(buckets.keys()):
+        group = list(buckets[disc_key])
+        rng.shuffle(group)
+        if len(group) >= 2:
+            n_eval = max(1, min(len(group) - 1, round(len(group) * eval_ratio)))
+            eval_rows.extend(group[:n_eval])
+            train_rows.extend(group[n_eval:])
+        else:
+            train_rows.extend(group)
+
+    if not eval_rows and len(train_rows) > 3:
+        eval_rows.append(train_rows.pop())
+
+    rng.shuffle(train_rows)
+    rng.shuffle(eval_rows)
+    return train_rows, eval_rows
 
 
 def convert_exported_conversations(export_path: Path) -> List[Dict[str, Any]]:
@@ -579,7 +759,7 @@ def write_jsonl(path: Path, rows: List[Dict[str, Any]]) -> None:
 def main():
     parser = argparse.ArgumentParser(description="Build EngiBot ChatML SFT dataset")
     parser.add_argument("--from-export", type=str, default=None, help="Optional exported conversations JSON file")
-    parser.add_argument("--eval-ratio", type=float, default=0.15, help="Fraction of samples reserved for evaluation")
+    parser.add_argument("--eval-ratio", type=float, default=0.25, help="Fraction of samples reserved per branch for evaluation")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -607,11 +787,11 @@ def main():
             print(f"[SKIPPED SAMPLE] {reason}")
 
     valid_samples = deduplicate_samples(valid_samples)
-    random.Random(args.seed).shuffle(valid_samples)
-
-    eval_count = max(1, int(len(valid_samples) * args.eval_ratio)) if len(valid_samples) > 3 else 0
-    eval_samples = valid_samples[:eval_count]
-    train_samples = valid_samples[eval_count:] if eval_count else valid_samples
+    train_samples, eval_samples = stratified_train_eval_split(
+        valid_samples,
+        eval_ratio=args.eval_ratio,
+        seed=args.seed,
+    )
 
     write_jsonl(DATA_DIR / "engibot_seed.jsonl", valid_samples)
     write_jsonl(DATA_DIR / "engibot_train.jsonl", train_samples)

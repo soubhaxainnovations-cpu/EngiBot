@@ -21,6 +21,7 @@ from training.build_dataset import (
     DATA_DIR,
     deduplicate_samples,
     get_curated_seed_samples,
+    stratified_train_eval_split,
     validate_sample,
     write_jsonl,
 )
@@ -284,12 +285,10 @@ def collect_merged_chatml_samples(auto_examples: List[Dict[str, Any]]) -> List[D
 
 def rebuild_training_jsonl_files(
     auto_examples: List[Dict[str, Any]],
-    eval_ratio: float = 0.15,
+    eval_ratio: float = 0.25,
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Regenerate auto-learned, train, and eval JSONL datasets cleanly from live examples."""
-    import random
-
+    """Regenerate auto-learned, train, and eval JSONL datasets with stratified per-branch eval splits."""
     auto_chatml = [
         item for ex in auto_examples
         if ex.get("enabled", 1)
@@ -299,12 +298,7 @@ def rebuild_training_jsonl_files(
     write_jsonl(AUTO_LEARNED_JSONL_PATH, deduplicate_samples(auto_chatml))
 
     merged = collect_merged_chatml_samples(auto_examples)
-    shuffled = list(merged)
-    random.Random(seed).shuffle(shuffled)
-
-    eval_count = max(1, int(len(shuffled) * eval_ratio)) if len(shuffled) > 3 else 0
-    eval_rows = shuffled[:eval_count]
-    train_rows = shuffled[eval_count:] if eval_count else shuffled
+    train_rows, eval_rows = stratified_train_eval_split(merged, eval_ratio=eval_ratio, seed=seed)
 
     write_jsonl(DATA_DIR / "engibot_seed.jsonl", merged)
     write_jsonl(DATA_DIR / "engibot_train.jsonl", train_rows)

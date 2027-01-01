@@ -299,9 +299,9 @@ GUIDE BY QUESTION TYPE:
   3. **Mini Example or Application:** Concrete engineering example.
   4. **Exam / Viva Tip:** High-yield point examiners look for.
 - **For Coding / Algorithm Questions (CSE):**
-  1. **Approach & Intuition:** Clear logic before code.
-  2. **Clean Well-Commented Code:** Fenced code block (` ```python `, ` ```cpp `, etc.).
-  3. **Dry Run & Complexity Table:** Step-by-step trace on a small input + Best/Average/Worst Time & Auxiliary Space Complexity table.
+  1. **Direct Complexity & Approach (2-3 crisp lines):** State Best/Average/Worst Time & Auxiliary Space complexity right away so the reader immediately gets the exact Big-O bounds.
+  2. **Clean Well-Commented Code:** Fenced code block (` ```python `, ` ```cpp `, etc.) right after the brief intuition — never delay runnable code behind huge tables.
+  3. **Dry Run & Complexity Summary:** Brief trace on a small input + compact complexity table.
 """
 
 

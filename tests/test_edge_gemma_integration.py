@@ -409,9 +409,9 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
 
         def fake_post(url, headers=None, json=None, timeout=None, stream=False):
             calls.append((url, json["model"]))
-            if json["model"] in ("cohere/north-mini-code:free",):
+            if json["model"] in ("cohere/north-mini-code:free", "meta/muse-ember-1.1:free"):
                 return _mock_error_response(404, "Deprecated model")
-            return _mock_json_response("Muse Ember answer")
+            return _mock_json_response("GLM Code answer")
 
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test-key", "GROQ_API_KEY": ""}, clear=False):
             with patch.object(ai_router.requests, "post", side_effect=fake_post):
@@ -424,9 +424,29 @@ class TestGemmaEdgeGalleryIntegration(unittest.TestCase):
                         stream=False,
                     )
                 )
-        self.assertEqual(calls[0][1], "meta/muse-ember-1.1:free")
-        self.assertEqual(ev[-1][2], "Meta Muse Ember 1.1 Code")
+        self.assertEqual(calls[0][1], "z-ai/glm-5.3:free")
+        self.assertEqual(ev[-1][2], "GLM 5.3 Code & Reasoning")
+        self.assertNotIn("meta/muse-ember-1.1:free", [m for _, m in calls])
         self.assertNotIn("cohere/north-mini-code:free", [m for _, m in calls])
+
+        # Verify reasoning-token exhaustion (empty content) fails over cleanly instead of returning blank text
+        def fake_empty_first(url, headers=None, json=None, timeout=None, stream=False):
+            if json["model"] == "nvidia/nemotron-3.5-super-vl:free":
+                return _mock_json_response("")
+            return _mock_json_response("Recovered 45 kNm answer")
+
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-test-key", "GROQ_API_KEY": ""}, clear=False):
+            with patch.object(ai_router.requests, "post", side_effect=fake_empty_first):
+                ev2 = list(
+                    ai_router.iter_ai_response(
+                        "System",
+                        [],
+                        "Calculate bending moment",
+                        preferred_provider="openrouter",
+                        stream=False,
+                    )
+                )
+        self.assertEqual(ev2[-1][1], "Recovered 45 kNm answer")
 
 
 if __name__ == "__main__":

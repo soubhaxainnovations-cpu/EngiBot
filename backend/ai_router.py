@@ -37,8 +37,8 @@ ADMIN_CONFIG_MODELS = [
     {"id": "gemma", "name": "Google Gemma 4 (Edge Gallery Core)", "speed": "Fast Cloud / Edge", "type": "Edge Gallery + LiteRT"},
     {"id": "nemotron-ultra", "name": "Nemotron 3 Ultra 550B", "speed": "~1.5s", "type": "OpenRouter Flagship"},
     {"id": "nemotron-omni", "name": "Nemotron 3 Nano Omni 30B Reasoning", "speed": "~1.2s", "type": "Chain-of-Thought"},
-    {"id": "cohere-code", "name": "Meta Muse Ember 1.1 (Code & Agents)", "speed": "~1.0s", "type": "1M Context • Code & Tools"},
-    {"id": "openrouter", "name": "Nemotron 3.5 Cloud (Lightning / Super VL)", "speed": "~1.3s", "type": "Cloud Backup"},
+    {"id": "cohere-code", "name": "GLM 5.3 Code & Reasoning (Agents)", "speed": "~1.2s", "type": "Coding & Algorithms"},
+    {"id": "openrouter", "name": "Nemotron 3.5 Cloud (Super VL / Ultra)", "speed": "~2.5s", "type": "Cloud Backup"},
     {"id": "ollama", "name": "Local Ollama (engibot-model)", "speed": "Local GPU/CPU", "type": "Custom Trained GGUF"},
 ]
 
@@ -360,6 +360,8 @@ def _format_provider_label(provider: str, model_name: str) -> str:
         return "Nemotron 30B Omni Reasoning"
     if "ultra-550b" in m_lower:
         return "Nemotron 550B Ultra"
+    if "glm-5" in m_lower:
+        return "GLM 5.3 Code & Reasoning"
     if "muse-ember" in m_lower:
         return "Meta Muse Ember 1.1 Code"
     if "north-mini-code" in m_lower:
@@ -396,14 +398,14 @@ def iter_ai_response(
     ollama_base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
 
     runtime_cfg = runtime_config or {}
-    runtime_temp = float(runtime_cfg.get("temperature", 0.2))
+    runtime_temp = float(runtime_cfg.get("temperature", 0.15))
     runtime_top_p = float(runtime_cfg.get("top_p", 0.9))
     runtime_max_tokens = int(runtime_cfg.get("max_tokens", 3072))
 
     is_voice_turn = is_voice_mode_instruction(system_instruction)
     if is_voice_turn:
         system_instruction = apply_voice_mode_system_prompt(system_instruction)
-        runtime_max_tokens = min(runtime_max_tokens, 1100)
+        runtime_max_tokens = min(max(runtime_max_tokens, 2400), 3072)
 
     last_meta: Dict[str, Any] = {
         "provider": "unknown",
@@ -505,9 +507,9 @@ def iter_ai_response(
             default_models = [
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "nvidia/nemotron-3.5-super-vl:free",
-                "nvidia/nemotron-3.5-lightning:free",
                 "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-                "meta/muse-ember-1.1:free",
+                "z-ai/glm-5.3:free",
+                "nvidia/nemotron-3.5-lightning:free",
                 "openrouter/free",
             ]
             url = "https://openrouter.ai/api/v1/chat/completions"
@@ -595,7 +597,13 @@ def iter_ai_response(
                         result = res.json()
                         choices = result.get("choices", [])
                         if choices:
-                            content_out = choices[0]["message"]["content"] or ""
+                            content_out = choices[0].get("message", {}).get("content") or ""
+                            if not content_out.strip():
+                                last_error = f"{norm_provider.upper()} {model_name} returned empty content (reasoning token budget exhausted)"
+                                print(f"[{norm_provider.upper()} WARNING] {last_error}. Trying next model...")
+                                if strict:
+                                    raise Exception(last_error)
+                                continue
                             _record_meta(norm_provider, model_name, elapsed_ms, result.get("usage"), messages_payload, content_out)
                             yield ("delta", content_out)
                             yield ("done", content_out, label, dict(last_meta))
@@ -712,7 +720,7 @@ def iter_ai_response(
                 google_base_url = (os.getenv("GEMINI_API_BASE_URL") or "").strip().rstrip("/") or "https://generativelanguage.googleapis.com"
                 action = "streamGenerateContent?alt=sse" if stream else "generateContent"
                 url = f"{google_base_url}/v1beta/models/{model_name}:{action}"
-                req_timeout = (10, 45) if inline_parts else ((6, 10) if stream else (6, 12))
+                req_timeout = (10, 45) if inline_parts else ((8, 22) if stream else (8, 25))
                 try:
                     t_start = time.perf_counter()
                     res = requests.post(url, headers=headers, json=payload, timeout=req_timeout, stream=stream)
@@ -1174,7 +1182,7 @@ def iter_ai_response(
         attempts = [
             lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "meta/muse-ember-1.1:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-super-vl:free", custom_api_key),
         ]
     elif pref in ("qwen", "qwen-27b", "qwen-3.8", "reasoning"):
         attempts = [
@@ -1192,16 +1200,18 @@ def iter_ai_response(
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
             lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
         ]
-    elif pref in ("cohere-code", "code", "muse", "muse-ember"):
+    elif pref in ("cohere-code", "code", "muse", "muse-ember", "glm-code"):
         attempts = [
-            lambda: _iter_openai_compatible("openrouter", "meta/muse-ember-1.1:free", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-super-vl:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "z-ai/glm-5.3:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+            lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
             lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
         ]
     elif pref in ("openrouter", "nemotron", "cloud", "nemotron-vl"):
         attempts = [
-            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-lightning:free", custom_api_key),
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-super-vl:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-lightning:free", custom_api_key),
             lambda: _iter_openai_compatible("openrouter", "openrouter/free", custom_api_key),
             lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b", custom_api_key),
         ]
@@ -1216,8 +1226,8 @@ def iter_ai_response(
         if custom_api_key:
             attempts.append(lambda: _iter_openai_compatible("openrouter", "meta-llama/llama-4-maverick", custom_api_key, strict=True))
         attempts.extend([
-            lambda: _iter_openai_compatible("openrouter", "meta/muse-ember-1.1:free"),
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+            lambda: _iter_openai_compatible("openrouter", "z-ai/glm-5.3:free"),
             lambda: _iter_openai_compatible("groq", "openai/gpt-oss-120b"),
         ])
     elif pref in ("ollama", "local", "engibot-model"):
@@ -1234,9 +1244,9 @@ def iter_ai_response(
         attempts.extend([
             lambda: _iter_openai_compatible("groq", "qwen/qwen3.8-27b", custom_api_key),
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free", custom_api_key),
-            lambda: _iter_openai_compatible("openrouter", "meta/muse-ember-1.1:free", custom_api_key),
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3.5-super-vl:free", custom_api_key),
             lambda: _iter_openai_compatible("openrouter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free", custom_api_key),
+            lambda: _iter_openai_compatible("openrouter", "z-ai/glm-5.3:free", custom_api_key),
         ])
         if ai_provider in ("claude", "anthropic") or os.getenv("ANTHROPIC_API_KEY", "").strip():
             attempts.append(_iter_claude)
