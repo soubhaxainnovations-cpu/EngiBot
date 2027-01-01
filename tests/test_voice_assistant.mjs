@@ -4,6 +4,7 @@ import {
   collectSpeechTranscript,
   extractReadySentences,
   formatTextForSpeech,
+  formatVoiceCaption,
   mergeTranscriptWithBase,
   pickPreferredVoice,
   splitSpeechChunks,
@@ -88,3 +89,22 @@ assert.equal(mergeTranscriptWithBase('Question:', 'explain Ohm law'), 'Question:
 assert.equal(mergeTranscriptWithBase('Explain Ohm law', 'explain Ohm law'), 'Explain Ohm law');
 
 console.log('ALL VOICE ASSISTANT TESTS PASSED!');
+
+// 7. Voice caption formatter strips raw markdown/symbol impurities like **, --, ---, ###, $$
+const dirtyMarkdown =
+  '### **Stress Analysis**\n' +
+  '---\n' +
+  '- **Normal Stress:** $\\sigma = \\frac{F}{A}$ -- Force over area\n' +
+  '| Metric | Value |\n| --- | --- |\n| Safety | 2.0 |\n' +
+  '**Unclosed bold mid-stream';
+const cleanCaption = formatVoiceCaption(dirtyMarkdown);
+assert.equal(cleanCaption.includes('**'), false);
+assert.equal(cleanCaption.includes('--'), false);
+assert.equal(cleanCaption.includes('###'), false);
+assert.equal(cleanCaption.includes('$'), false);
+assert.match(cleanCaption, /Stress Analysis/);
+assert.match(cleanCaption, /• Normal Stress:/);
+assert.match(cleanCaption, /F\/A/);
+assert.match(cleanCaption, /Unclosed bold mid-stream/);
+
+console.log('VOICE CAPTION IMPURITY TESTS PASSED!');

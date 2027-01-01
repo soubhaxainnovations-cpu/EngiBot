@@ -80,10 +80,77 @@ export const mergeTranscriptWithBase = (baseText = '', segmentText = '') => {
   return `${base} ${seg}`;
 };
 
+export const formatVoiceCaption = (rawText) => {
+  if (!rawText) return '';
+  let text = String(rawText)
+    .replace(/\r\n/g, '\n')
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/gi, ' ')
+    // Strip markdown table border rows (| --- | --- |) and horizontal rules (---, ***, ___, ===)
+    .replace(/^\s*\|?[\s:=-]*-{2,}[\s|:= -]*$/gm, '')
+    .replace(/^\s*[-*_=~]{2,}\s*$/gm, '')
+    // Replace completed or unclosed triple-backtick blocks with clean caption note
+    .replace(/```[\s\S]*?```/g, '\n[Code shown in chat]\n')
+    .replace(/```[\s\S]*$/g, '\n[Code shown in chat]\n')
+    // Markdown links & images
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    // Headings & blockquotes
+    .replace(/^\s*#{1,6}\s*/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    // List bullet hyphens/stars at start of line -> clean dot bullet
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    // Remove bold/underline/strikethrough/code markers cleanly (even mid-stream)
+    .replace(/\*\*+/g, '')
+    .replace(/__+/g, '')
+    .replace(/~~+/g, '')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/`/g, '')
+    // Clean table column pipes on rows
+    .replace(/^\s*\|/gm, '')
+    .replace(/\|\s*$/gm, '')
+    .replace(/\s*\|\s*/g, ' • ')
+    // Readable Unicode math & LaTeX cleanup
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\\sqrt\{([^{}]+)\}/g, '√($1)')
+    .replace(/\\text\{([^{}]*)\}/g, '$1')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\pm/g, '±')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\neq/g, '≠')
+    .replace(/\\leq/g, '≤')
+    .replace(/\\geq/g, '≥')
+    .replace(/\^2\b/g, '²')
+    .replace(/\^3\b/g, '³')
+    .replace(/\$\$+/g, '')
+    .replace(/\\\(|\\\)|\\\[|\\\]/g, '')
+    .replace(/\$([^$\n]+)\$/g, '$1')
+    // Clean italic single asterisks (*word*) while preserving spaces
+    .replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,!?;:]|$)/g, '$1$2')
+    .replace(/\*/g, '')
+    // Replace multi-dash impurities (-- or ---) cleanly
+    .replace(/\s*--+\s*/g, ' - ')
+    .replace(/[\u0080-\u009F\uFFFD]/g, '');
+
+  // Collapse excess blank lines cleanly
+  text = text
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return text;
+};
+
 export const formatTextForSpeech = (rawText) => {
   if (!rawText) return '';
   return String(rawText)
     .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/gi, ' ')
+    .replace(/^\s*\|?[\s:=-]*-{2,}[\s|:= -]*$/gm, ' ')
     .replace(/```[\s\S]*?```/g, ' Code snippet is shown on your screen. ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
@@ -105,7 +172,9 @@ export const formatTextForSpeech = (rawText) => {
     .replace(/<=/g, ' less than or equal to ')
     .replace(/>=/g, ' greater than or equal to ')
     .replace(/->|=>/g, ' to ')
+    .replace(/\s*--+\s*/g, ', ')
     .replace(/[*#_~>\\{}|]/g, ' ')
+    .replace(/[\u0080-\u009F\uFFFD]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 };

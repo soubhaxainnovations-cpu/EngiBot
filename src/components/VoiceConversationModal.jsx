@@ -17,6 +17,7 @@ import {
   collectSpeechTranscript,
   extractReadySentences,
   formatTextForSpeech,
+  formatVoiceCaption,
   getSpeechRecognitionConstructor,
   mergeTranscriptWithBase,
   pickPreferredVoice,
@@ -754,12 +755,15 @@ export default function VoiceConversationModal({
 
         {showCaptions && turns.length > 0 && (
           <div className="voice-captions-box">
-            {turns.map((turn) => (
-              <div key={turn.id} className={`voice-caption-turn ${turn.role}`}>
-                <strong>{turn.role === 'user' ? 'You' : 'EngiBot'}</strong>
-                <span>{turn.text || (turn.role === 'ai' ? '...' : '')}</span>
-              </div>
-            ))}
+            {turns.map((turn) => {
+              const displayText = turn.role === 'ai' ? formatVoiceCaption(turn.text) : turn.text;
+              return (
+                <div key={turn.id} className={`voice-caption-turn ${turn.role}`}>
+                  <strong>{turn.role === 'user' ? 'You' : 'EngiBot'}</strong>
+                  <span>{displayText || (turn.role === 'ai' ? '...' : '')}</span>
+                </div>
+              );
+            })}
             <div ref={captionsEndRef} />
           </div>
         )}
